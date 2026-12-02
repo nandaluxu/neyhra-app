@@ -380,10 +380,7 @@ component VoiceNote inherits Rectangle {
 component Page inherits Rectangle {
     property <float> t: 0;
     animate t { duration: 260ms; easing: cubic-bezier(0.22, 0.8, 0.3, 1); }
-    x: 0px;
     y: (1 - self.t) * 18px;
-    width: parent.width;
-    height: parent.height;
     opacity: self.t;
     init => { self.t = 1; }
     @children
