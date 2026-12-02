@@ -1,0 +1,39 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Pasang cargo-apk
+        run: cargo install cargo-apk --locked
+
+      - name: Buat keystore (tanda tangan APK)
+        run: |
+          keytool -genkey -v -keystore release.keystore -alias neyhra \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass neyhra123 -keypass neyhra123 \
+            -dname "CN=Neyhra, O=Neyhra, C=ID"
+
+      - name: Build APK
+        env:
+          ANDROID_HOME: /usr/local/lib/android/sdk
+          ANDROID_NDK_ROOT: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: cargo apk build --release --lib
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: neyhra-chat-apk
+          path: target/release/apk/*.apk
