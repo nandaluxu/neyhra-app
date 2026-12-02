@@ -17,6 +17,22 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Siapkan Android SDK + NDK
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          NDK="${ANDROID_NDK_LATEST_HOME:-}"
+          if [ -z "$NDK" ] || [ ! -f "$NDK/source.properties" ]; then
+            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264" "platforms;android-34" "build-tools;34.0.0"
+            NDK="$SDK/ndk/26.3.11579264"
+          fi
+          test -f "$NDK/source.properties" || { echo "NDK tidak ketemu di $NDK"; exit 1; }
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
+
       - name: Pasang cargo-apk
         run: cargo install cargo-apk --locked
 
@@ -28,9 +44,6 @@ jobs:
             -dname "CN=Neyhra, O=Neyhra, C=ID"
 
       - name: Build APK
-        env:
-          ANDROID_HOME: /usr/local/lib/android/sdk
-          ANDROID_NDK_ROOT: ${{ env.ANDROID_NDK_LATEST_HOME }}
         run: cargo apk build --release --lib
 
       - uses: actions/upload-artifact@v4
