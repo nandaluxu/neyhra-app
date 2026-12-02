@@ -7,23 +7,51 @@ pub fn set_dir(p: PathBuf) {
     let _ = DIR.set(p);
 }
 
-fn file() -> PathBuf {
+fn base_dir() -> PathBuf {
     let dir = DIR.get().cloned().unwrap_or_else(|| {
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
         PathBuf::from(home).join(".neyhra")
     });
     let _ = std::fs::create_dir_all(&dir);
-    dir.join("data.json")
+    dir
+}
+
+fn file() -> PathBuf {
+    base_dir().join("data.json")
+}
+
+/// Folder sementara untuk hasil suara (mp3). Dikosongkan tiap app dibuka.
+pub fn voice_dir() -> PathBuf {
+    let d = base_dir().join("voice");
+    let _ = std::fs::create_dir_all(&d);
+    d
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Msg {
     pub r: String, // "user" | "char"
     pub x: String,
     pub t: u64, // detik epoch
+    pub jp: String, // subtitle voice note
+    pub vn: String, // teks yang diucapkan (dengan tag ekspresi)
+    pub a: String,  // nama file mp3 di folder voice (kosong = tanpa suara)
+}
+
+/// Hasil layar AI Voice (permanen, mp3-nya di folder voice).
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VNote {
+    pub id: i32,
+    pub char_id: String,
+    pub label: String,
+    pub text: String,
+    pub t: u64,
+    pub file: String,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Data {
     pub server: String,
     pub token: String,
@@ -32,6 +60,12 @@ pub struct Data {
     pub cid: String,
     pub theme: i32, // 0 otomatis, 1 terang, 2 gelap
     pub hist: HashMap<String, Vec<Msg>>,
+    pub vcode: String,                      // kode voice (sama dengan di web)
+    pub v_char: String,                     // karakter terpilih di layar Voice
+    pub v_voice: HashMap<String, String>,   // karakter -> key suara terpilih
+    pub v_results: Vec<VNote>,              // hasil AI Voice (permanen)
+    pub v_note_off: bool,                   // voice note di chat dimatikan (default: nyala)
+    pub v_lang: String,                     // id | jp | en | ko | zh (default jp, sama seperti web)
 }
 
 pub fn load() -> Data {
@@ -41,6 +75,9 @@ pub fn load() -> Data {
         .unwrap_or_default();
     if d.server.is_empty() {
         d.server = crate::config::DEFAULT_SERVER.to_string();
+    }
+    if d.vcode.trim().is_empty() {
+        d.vcode = crate::config::DEFAULT_VOICE_CODE.to_string();
     }
     if d.cid.is_empty() {
         d.cid = new_id();
@@ -61,7 +98,7 @@ pub fn now() -> u64 {
         .unwrap_or(0)
 }
 
-fn new_id() -> String {
+pub fn new_id() -> String {
     let n = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())

@@ -8,7 +8,18 @@ App Android native. UI digambar Slint (GPU), data lewat HTTP ke server web yang 
 - Beranda: grid karakter potret 3:4 (gradasi + nama + tagline), pencarian
 - Obrolan Terakhir
 - Chat: bubble, indikator mengetik, sapaan karakter, riwayat tersimpan lokal
+- **AI Voice** (tab Voice): ketik teks (maks 800) > pilih karakter > pilih suara (kalau karakternya punya >1) > Buat suara.
+  Pakai endpoint yang sama dengan web (`POST /api/tts`, header `x-voice-code`) dan kode voice yang sama
+  (dicek lewat `/api/unlock`, disimpan lokal). Ada tombol tag ekspresi `[whisper]`, `[laughing]`, dst.
+  Hasil langsung diputar, bisa diputar ulang / dihentikan / dihapus. mp3 disimpan permanen di penyimpanan app (folder `voice`).
+- **Voice note di chat**: kalau karakter punya suara, balasannya jadi pesan suara (teks + subtitle tetap tampil, langsung diputar,
+  bisa diputar ulang kapan saja). Nyala/mati lewat ikon speaker di header chat atau Pengaturan; bahasa voice
+  (Indonesia/Jepang/Inggris/Korea/Mandarin) juga di Pengaturan. Kode voice bawaan sudah terisi (`DEFAULT_VOICE_CODE` di `src/config.rs`).
 - Pengaturan: tema (otomatis/terang/gelap), alamat server, keluar
+
+## Icon
+Icon launcher ada di `res/` (adaptive icon, semua densitas) dan dipasang lewat `Cargo.toml` (`resources` + `icon`).
+Desainnya sama dengan `assets/icon.svg`; versi PNG 512px ada di `assets/icon.png`. Ganti file di `res/mipmap-*` kalau mau icon lain.
 
 ## Langkah 1: set alamat server
 Edit `src/config.rs` (`DEFAULT_SERVER`), atau ubah nanti di app: Pengaturan > Alamat server.
@@ -30,5 +41,5 @@ Edit `src/config.rs` (`DEFAULT_SERVER`), atau ubah nanti di app: Pengaturan > Al
     cargo run
 
 ## Belum ada (tahap berikutnya)
-Voice note, chat global, profil, dompet, game, musik, telepon. Tiap fitur = tambah layar Slint
+Unduh/bagikan mp3 ke galeri, kirim voice note dari mic, chat global, profil, dompet, game, musik, telepon. Tiap fitur = tambah layar Slint
 + fungsi di `src/api.rs`.

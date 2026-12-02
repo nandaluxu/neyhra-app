@@ -2,7 +2,10 @@ import { Palette } from "std-widgets.slint";
 
 export struct CharItem { id: string, name: string, tagline: string, initial: string, avatar: image, has-avatar: bool }
 export struct RecentItem { id: string, name: string, preview: string, time: string, initial: string, avatar: image, has-avatar: bool }
-export struct MsgItem { mine: bool, text: string, time: string }
+export struct MsgItem { mine: bool, text: string, time: string, sub: string, has-audio: bool, playing: bool }
+export struct VoiceChar { id: string, name: string, initial: string, avatar: image, has-avatar: bool, voices: int, on: bool }
+export struct VoiceOpt { key: string, label: string, on: bool }
+export struct VoiceRes { id: int, name: string, label: string, text: string, time: string, initial: string, avatar: image, has-avatar: bool, playing: bool }
 
 // Warna sama persis dengan :root di index.html (terang + gelap)
 export global Theme {
@@ -13,6 +16,7 @@ export global Theme {
     out property <color> ink: dark ? #f2f2f3 : #111111;
     out property <color> muted: #73737e;
     out property <color> line: dark ? #26262a : #e8e8ea;
+    out property <color> accent: dark ? #8b8df8 : #5558e3;
     out property <color> ok: #30a46c;
     out property <color> rec: #e5484d;
 }
@@ -20,7 +24,9 @@ export global Theme {
 component Icon inherits Path {
     in property <string> d;
     in property <color> c: Theme.ink;
+    in property <bool> filled: false;
     commands: root.d;
+    fill: root.filled ? root.c : transparent;
     stroke: root.c;
     stroke-width: 1.7px;
     stroke-line-cap: round;
@@ -169,7 +175,9 @@ component Tile inherits Rectangle {
 component Bubble inherits Rectangle {
     in property <MsgItem> m;
     in property <length> max-w;
+    callback play();
     max-width: root.max-w;
+    vertical-stretch: 0;
     background: root.m.mine ? Theme.ink : Theme.surface;
     border-top-left-radius: 18px;
     border-top-right-radius: 18px;
@@ -181,11 +189,51 @@ component Bubble inherits Rectangle {
         padding-top: 9px;
         padding-bottom: 6px;
         spacing: 3px;
+        if root.m.has-audio: Rectangle {
+            height: 40px;
+            HorizontalLayout {
+                spacing: 10px;
+                Rectangle {
+                    width: 40px;
+                    Rectangle {
+                        x: 3px;
+                        y: 3px;
+                        width: 34px;
+                        height: 34px;
+                        border-radius: 17px;
+                        background: root.m.mine ? Theme.bg : Theme.ink;
+                        Icon {
+                            d: root.m.playing ? "M7 7h10v10H7z" : "M8 5.5l11 6.5-11 6.5z";
+                            c: root.m.mine ? Theme.ink : Theme.bg;
+                            filled: true;
+                            x: 6px;
+                            y: 6px;
+                            width: 22px;
+                            height: 22px;
+                        }
+                        TouchArea { clicked => { root.play(); } }
+                    }
+                }
+                Text {
+                    text: root.m.playing ? "Memutar..." : "Pesan suara";
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: root.m.mine ? Theme.bg : Theme.ink;
+                    vertical-alignment: center;
+                }
+            }
+        }
         Text {
             text: root.m.text;
             wrap: word-wrap;
             font-size: 14.5px;
             color: root.m.mine ? Theme.bg : Theme.ink;
+        }
+        if root.m.sub != "": Text {
+            text: root.m.sub;
+            wrap: word-wrap;
+            font-size: 12.5px;
+            color: Theme.muted;
         }
         Text {
             text: root.m.time;
@@ -204,17 +252,24 @@ component NavItem inherits Rectangle {
     callback tapped();
     VerticalLayout {
         alignment: center;
-        spacing: 3px;
+        spacing: 4px;
         HorizontalLayout {
             alignment: center;
-            Icon { d: root.d; c: root.on ? Theme.ink : Theme.muted; }
+            Icon {
+                d: root.d;
+                c: root.on ? Theme.accent : Theme.muted;
+                width: 24px;
+                height: 24px;
+                stroke-width: root.on ? 2.1px : 1.7px;
+            }
         }
         Text {
             text: root.label;
-            font-size: 11px;
+            font-size: 11.5px;
             font-weight: root.on ? 700 : 500;
-            color: root.on ? Theme.ink : Theme.muted;
+            color: root.on ? Theme.accent : Theme.muted;
             horizontal-alignment: center;
+            overflow: elide;
         }
     }
     TouchArea { clicked => { root.tapped(); } }
@@ -248,26 +303,78 @@ export component MainWindow inherits Window {
     preferred-height: 820px;
 
     // ---- state dari Rust ----
-    in-out property <string> screen: "login"; // login | home | recent | settings | chat
+    // UBAH nilai ini buat lihat halaman lain di preview: "login" | "home" | "recent" | "voice" | "settings" | "chat"
+    in-out property <string> screen: "home";
     in-out property <string> draft;
     in property <bool> busy;
     in property <bool> loading;
     in property <bool> login-busy;
     in property <string> login-error;
-    in property <[CharItem]> chars;
-    in property <int> char-total;
-    in property <[RecentItem]> recents;
-    in property <[MsgItem]> msgs;
-    in property <string> chat-name;
+    in property <[CharItem]> chars: [
+        { id: "reze", name: "Reze", tagline: "Gadis bom dari kafe", initial: "R", avatar: @image-url("../assets/icon.svg"), has-avatar: true },
+        { id: "furina", name: "Furina", tagline: "Aktris panggung Fontaine", initial: "F", avatar: @image-url("../assets/icon.svg"), has-avatar: true },
+        { id: "nagumo", name: "Nagumo", tagline: "Jenius misterius", initial: "N", avatar: @image-url("../assets/icon.svg"), has-avatar: false },
+        { id: "rimuru", name: "Rimuru", tagline: "Slime reinkarnasi", initial: "R", avatar: @image-url("../assets/icon.svg"), has-avatar: false }
+    ];
+    in property <int> char-total: 4;
+    in property <[RecentItem]> recents: [
+        { id: "reze", name: "Reze", preview: "Besok ketemu lagi ya?", time: "14:05", initial: "R", avatar: @image-url("../assets/icon.svg"), has-avatar: false },
+        { id: "furina", name: "Furina", preview: "Hmph, tentu saja aku hebat.", time: "09:41", initial: "F", avatar: @image-url("../assets/icon.svg"), has-avatar: false }
+    ];
+    in property <[MsgItem]> msgs: [
+        { mine: false, text: "Halo! Lagi ngapain?", time: "14:01", sub: "", has-audio: true, playing: false },
+        { mine: true, text: "Lagi ngerjain app Rust nih", time: "14:02", sub: "", has-audio: false, playing: false },
+        { mine: false, text: "Wah keren, ringan banget dong?", time: "14:03", sub: "", has-audio: false, playing: false }
+    ];
+    in property <string> chat-name: "Reze";
     in property <image> chat-avatar;
     in property <bool> chat-has-avatar;
-    in property <string> chat-initial;
+    in property <string> chat-initial: "R";
     in property <string> toast;
-    in property <string> account-name;
+    in property <string> account-name: "nanda";
     in property <bool> guest;
     in-out property <string> server;
     in property <length> safe-top: 0px;
     in property <length> safe-bottom: 0px;
+
+    // ---- voice note di chat ----
+    in property <bool> rec: false;             // sedang membuat suara balasan
+    in property <bool> chat-can-voice: false;  // karakter ini punya suara
+    in-out property <bool> vn-on: true;
+    in-out property <string> vn-lang: "jp";
+    property <[string]> vn-codes: ["id", "jp", "en", "ko", "zh"];
+    property <[string]> vn-labels: ["Indonesia", "Jepang", "Inggris", "Korea", "Mandarin"];
+    callback play-msg(int);
+    callback set-vn-on(bool);
+    callback set-vn-lang(string);
+    callback v-delete(int);
+
+    // ---- state Voice AI ----
+    in-out property <string> v-text;
+    in-out property <bool> v-pick-open: false;
+    in property <int> v-count: 0;
+    in property <[VoiceChar]> v-chars;
+    in property <[VoiceOpt]> v-voices;
+    in property <[VoiceRes]> v-results;
+    in property <bool> v-char-picked: false;
+    in property <string> v-char-name;
+    in property <string> v-char-initial;
+    in property <image> v-char-avatar;
+    in property <bool> v-char-has-avatar: false;
+    in property <bool> v-has-code: false;
+    in property <bool> v-busy: false;
+    in property <bool> v-unlock-busy: false;
+    in property <string> v-code-error;
+    property <[string]> v-tags: ["laughing", "chuckling", "whisper", "soft", "sad", "excited", "angry", "surprised", "sigh", "gasp", "pause", "emphasis", "shouting"];
+
+    callback v-text-edited(string);
+    callback v-tag(string);
+    callback v-search(string);
+    callback v-pick(string);
+    callback v-voice(string);
+    callback v-unlock(string);
+    callback v-generate();
+    callback v-play(int);
 
     callback login(string, string, bool);
     callback guest-login();
@@ -291,7 +398,7 @@ export component MainWindow inherits Window {
         triggered => { root.phase = mod(root.phase + 1, 3); }
     }
 
-    property <bool> show-nav: root.screen == "home" || root.screen == "recent" || root.screen == "settings";
+    property <bool> show-nav: root.screen == "home" || root.screen == "recent" || root.screen == "voice" || root.screen == "settings";
 
     // =================== LOGIN ===================
     if root.screen == "login": Rectangle {
@@ -346,12 +453,13 @@ export component MainWindow inherits Window {
         x: 0px;
         y: 0px;
         width: root.width;
-        height: root.height - 64px - root.safe-bottom;
+        height: root.height;
         VerticalLayout {
+            alignment: start;
             padding-left: 20px;
             padding-right: 20px;
             padding-top: root.safe-top + 18px;
-            padding-bottom: 24px;
+            padding-bottom: 90px + root.safe-bottom;
             spacing: 0px;
             HorizontalLayout {
                 spacing: 8px;
@@ -376,13 +484,20 @@ export component MainWindow inherits Window {
                     }
                     Rectangle {
                         Text {
+                            x: 0px;
+                            width: 100%;
+                            height: 100%;
                             text: "Cari nama atau judul";
                             color: Theme.muted;
                             font-size: 15px;
+                            horizontal-alignment: left;
                             vertical-alignment: center;
                             visible: q-ti.text == "";
                         }
                         q-ti := TextInput {
+                            x: 0px;
+                            width: 100%;
+                            height: 100%;
                             single-line: true;
                             vertical-alignment: center;
                             font-size: 15px;
@@ -393,6 +508,7 @@ export component MainWindow inherits Window {
                 }
             }
             HorizontalLayout {
+                alignment: start;
                 spacing: 8px;
                 padding-top: 20px;
                 padding-bottom: 12px;
@@ -435,12 +551,13 @@ export component MainWindow inherits Window {
         x: 0px;
         y: 0px;
         width: root.width;
-        height: root.height - 64px - root.safe-bottom;
+        height: root.height;
         VerticalLayout {
+            alignment: start;
             padding-left: 20px;
             padding-right: 20px;
             padding-top: root.safe-top + 22px;
-            padding-bottom: 24px;
+            padding-bottom: 90px + root.safe-bottom;
             spacing: 4px;
             Text { text: "Obrolan Terakhir"; font-size: 24px; font-weight: 800; color: Theme.ink; }
             Rectangle { height: 10px; }
@@ -462,14 +579,252 @@ export component MainWindow inherits Window {
                         Avatar { src: r.avatar; has-src: r.has-avatar; initial: r.initial; size: 48px; y: (parent.height - self.height) / 2; }
                     }
                     VerticalLayout {
+                        horizontal-stretch: 1;
                         alignment: center;
                         spacing: 2px;
                         Text { text: r.name; font-size: 15px; font-weight: 600; color: Theme.ink; overflow: elide; }
                         Text { text: r.preview; font-size: 12.5px; color: Theme.muted; overflow: elide; }
                     }
-                    Text { text: r.time; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
+                    Text { text: r.time; width: 44px; horizontal-stretch: 0; font-size: 11px; color: Theme.muted; horizontal-alignment: right; vertical-alignment: center; }
                 }
                 ra := TouchArea { clicked => { root.open-char(r.id); } }
+            }
+        }
+    }
+
+    // =================== VOICE AI ===================
+    if root.screen == "voice": Flickable {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        VerticalLayout {
+            alignment: start;
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-top: root.safe-top + 22px;
+            padding-bottom: 90px + root.safe-bottom;
+            spacing: 10px;
+            Text { text: "AI Voice"; font-size: 24px; font-weight: 800; color: Theme.ink; }
+            Text { text: "Ubah teks jadi suara karakter. Pakai kode voice yang sama dengan voice note di web."; font-size: 14px; color: Theme.muted; wrap: word-wrap; }
+            Rectangle { height: 4px; }
+
+            // ---- teks ----
+            HorizontalLayout {
+                Text { text: "Teks"; font-size: 13px; font-weight: 600; color: Theme.muted; horizontal-stretch: 1; }
+                Text { text: "\{root.v-count}/800"; font-size: 12px; color: root.v-count >= 800 ? Theme.rec : Theme.muted; horizontal-alignment: right; }
+            }
+            Rectangle {
+                border-radius: 18px;
+                background: Theme.surface;
+                height: max(120px, v-inp.height + 28px);
+                Text {
+                    x: 16px;
+                    y: 14px;
+                    width: parent.width - 32px;
+                    text: "Ketik kata yang mau diucapkan...";
+                    color: Theme.muted;
+                    font-size: 16px;
+                    visible: root.v-text == "";
+                }
+                v-inp := TextInput {
+                    x: 16px;
+                    y: 14px;
+                    width: parent.width - 32px;
+                    height: max(92px, self.preferred-height);
+                    text <=> root.v-text;
+                    wrap: word-wrap;
+                    single-line: false;
+                    font-size: 16px;
+                    color: Theme.ink;
+                    edited => { root.v-text-edited(self.text); }
+                }
+            }
+            // tag ekspresi (disisipkan di akhir teks)
+            Flickable {
+                height: 34px;
+                viewport-width: root.v-tags.length * 98px;
+                interactive: true;
+                for t[i] in root.v-tags: Rectangle {
+                    x: i * 98px;
+                    width: 92px;
+                    height: 30px;
+                    border-radius: 15px;
+                    background: tg.pressed ? Theme.line : Theme.surface;
+                    Text { width: 100%; height: 100%; text: "[\{t}]"; font-size: 12px; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
+                    tg := TouchArea { clicked => { root.v-tag(t); } }
+                }
+            }
+
+            // ---- karakter ----
+            Rectangle { height: 4px; }
+            Text { text: "Karakter"; font-size: 13px; font-weight: 600; color: Theme.muted; }
+            Rectangle {
+                height: 52px;
+                border-radius: 18px;
+                background: Theme.surface;
+                border-width: root.v-pick-open ? 2px : 0px;
+                border-color: Theme.ink;
+                Avatar { x: 9px; y: 9px; src: root.v-char-avatar; has-src: root.v-char-has-avatar; initial: root.v-char-initial; size: 34px; visible: root.v-char-picked; }
+                Text {
+                    x: root.v-char-picked ? 54px : 16px;
+                    width: parent.width - (root.v-char-picked ? 54px : 16px) - 44px;
+                    height: 100%;
+                    text: root.v-char-picked ? root.v-char-name : (root.v-chars.length == 0 && !root.v-pick-open ? "Memuat karakter..." : "Pilih karakter...");
+                    font-size: 16px;
+                    font-weight: root.v-char-picked ? 600 : 400;
+                    color: root.v-char-picked ? Theme.ink : Theme.muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Icon { d: root.v-pick-open ? "M6 15l6-6 6 6" : "M6 9l6 6 6-6"; c: Theme.muted; x: parent.width - 36px; y: 15px; width: 20px; height: 20px; }
+                TouchArea { clicked => { root.v-pick-open = !root.v-pick-open; } }
+            }
+            if root.v-pick-open: Field {
+                placeholder: "Cari karakter...";
+                edited(t) => { root.v-search(t); }
+            }
+            if root.v-pick-open: Rectangle {
+                border-radius: 18px;
+                background: Theme.surface;
+                clip: true;
+                height: root.v-chars.length == 0 ? 56px : min(280px, root.v-chars.length * 56px + 8px);
+                if root.v-chars.length == 0: Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "Tidak ada karakter yang cocok.";
+                    font-size: 13px;
+                    color: Theme.muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                Flickable {
+                    viewport-height: root.v-chars.length * 56px + 8px;
+                    for c[i] in root.v-chars: Rectangle {
+                        x: 0px;
+                        y: 4px + i * 56px;
+                        width: parent.width;
+                        height: 56px;
+                        background: (c.on || cr.pressed) ? Theme.line : transparent;
+                        Avatar { x: 12px; y: 11px; src: c.avatar; has-src: c.has-avatar; initial: c.initial; size: 34px; }
+                        Text {
+                            x: 58px;
+                            width: parent.width - 58px - (c.voices > 1 ? 84px : 16px);
+                            height: 100%;
+                            text: c.name;
+                            font-size: 14px;
+                            font-weight: 600;
+                            color: Theme.ink;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if c.voices > 1: Text {
+                            x: parent.width - 80px;
+                            width: 68px;
+                            height: 100%;
+                            text: "\{c.voices} suara";
+                            font-size: 12px;
+                            color: Theme.muted;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                        cr := TouchArea { clicked => { root.v-pick(c.id); } }
+                    }
+                }
+            }
+
+            // ---- pilihan suara (kalau karakter punya >1) ----
+            if root.v-voices.length > 0: VerticalLayout {
+                spacing: 8px;
+                Rectangle { height: 4px; }
+                Text { text: "Suara"; font-size: 13px; font-weight: 600; color: Theme.muted; }
+                Flickable {
+                    height: 40px;
+                    viewport-width: root.v-voices.length * 118px;
+                    for v[i] in root.v-voices: Seg {
+                        x: i * 118px;
+                        width: 110px;
+                        label: v.label;
+                        on: v.on;
+                        tapped => { root.v-voice(v.key); }
+                    }
+                }
+            }
+
+            // ---- kode voice ----
+            if !root.v-has-code: Rectangle {
+                border-radius: 18px;
+                background: Theme.surface;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 8px;
+                    Text { text: "Kode voice dibutuhkan"; font-size: 13px; font-weight: 600; color: Theme.ink; }
+                    Text { text: "Masukkan kode yang sama dengan di Pengaturan > Fitur > Voice di web. Tanya owner kalau belum punya."; font-size: 12.5px; color: Theme.muted; wrap: word-wrap; }
+                    code-f := Field { placeholder: "Kode voice"; accepted => { root.v-unlock(self.text); } }
+                    Text { text: root.v-code-error; color: Theme.rec; font-size: 12.5px; wrap: word-wrap; visible: root.v-code-error != ""; }
+                    Btn { label: root.v-unlock-busy ? "Memeriksa..." : "Aktifkan"; busy: root.v-unlock-busy; tapped => { root.v-unlock(code-f.text); } }
+                }
+            }
+
+            Rectangle { height: 6px; }
+            Btn {
+                label: root.v-busy ? "Membuat suara..." : "Buat suara";
+                busy: root.v-busy || root.v-text == "" || !root.v-char-picked || !root.v-has-code;
+                tapped => { root.v-generate(); }
+            }
+
+            // ---- hasil ----
+            Rectangle { height: 8px; }
+            for r in root.v-results: Rectangle {
+                border-radius: 20px;
+                background: Theme.surface;
+                height: 150px;
+                Avatar { x: 14px; y: 14px; src: r.avatar; has-src: r.has-avatar; initial: r.initial; size: 34px; }
+                VerticalLayout {
+                    x: 58px;
+                    y: 14px;
+                    width: parent.width - 58px - 112px;
+                    height: 34px;
+                    alignment: center;
+                    Text { text: r.name; font-size: 14px; font-weight: 650; color: Theme.ink; overflow: elide; }
+                    Text { text: r.label == "" ? r.time : r.label + " · " + r.time; font-size: 12px; color: Theme.muted; overflow: elide; }
+                }
+                Rectangle {
+                    x: parent.width - 100px;
+                    y: 11px;
+                    width: 40px;
+                    height: 40px;
+                    border-radius: 20px;
+                    background: Theme.bg;
+                    Icon { d: "M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"; c: Theme.muted; x: 9px; y: 9px; width: 22px; height: 22px; }
+                    TouchArea { clicked => { root.v-delete(r.id); } }
+                }
+                Rectangle {
+                    x: parent.width - 54px;
+                    y: 11px;
+                    width: 40px;
+                    height: 40px;
+                    border-radius: 20px;
+                    background: Theme.ink;
+                    Icon {
+                        d: r.playing ? "M7 7h10v10H7z" : "M8 5.5l11 6.5-11 6.5z";
+                        c: Theme.bg;
+                        filled: true;
+                        x: 9px;
+                        y: 9px;
+                        width: 22px;
+                        height: 22px;
+                    }
+                    TouchArea { clicked => { root.v-play(r.id); } }
+                }
+                Rectangle {
+                    x: 14px;
+                    y: 60px;
+                    width: parent.width - 28px;
+                    height: 76px;
+                    clip: true;
+                    Text { width: 100%; text: r.text; wrap: word-wrap; font-size: 13.5px; color: Theme.muted; }
+                }
             }
         }
     }
@@ -479,12 +834,13 @@ export component MainWindow inherits Window {
         x: 0px;
         y: 0px;
         width: root.width;
-        height: root.height - 64px - root.safe-bottom;
+        height: root.height;
         VerticalLayout {
+            alignment: start;
             padding-left: 20px;
             padding-right: 20px;
             padding-top: root.safe-top + 22px;
-            padding-bottom: 24px;
+            padding-bottom: 90px + root.safe-bottom;
             spacing: 10px;
             Text { text: "Pengaturan"; font-size: 24px; font-weight: 800; color: Theme.ink; }
             Rectangle { height: 8px; }
@@ -515,6 +871,25 @@ export component MainWindow inherits Window {
                 Seg { label: "Gelap"; on: Theme.mode == 2; tapped => { root.set-theme(2); } }
             }
             Rectangle { height: 8px; }
+            Text { text: "Voice note di chat"; font-size: 13px; font-weight: 600; color: Theme.muted; }
+            HorizontalLayout {
+                spacing: 8px;
+                Seg { label: "Nyala"; on: root.vn-on; tapped => { root.set-vn-on(true); } }
+                Seg { label: "Mati"; on: !root.vn-on; tapped => { root.set-vn-on(false); } }
+            }
+            Text { text: "Bahasa voice"; font-size: 13px; font-weight: 600; color: Theme.muted; }
+            Flickable {
+                height: 40px;
+                viewport-width: root.vn-codes.length * 108px;
+                for code[i] in root.vn-codes: Seg {
+                    x: i * 108px;
+                    width: 100px;
+                    label: root.vn-labels[i];
+                    on: root.vn-lang == code;
+                    tapped => { root.set-vn-lang(code); }
+                }
+            }
+            Rectangle { height: 8px; }
             Text { text: "Alamat server"; font-size: 13px; font-weight: 600; color: Theme.muted; }
             srv-f := Field { placeholder: "https://domain-server-lu"; text: root.server; }
             Btn { label: "Simpan alamat"; solid: false; tapped => { root.save-server(srv-f.text); } }
@@ -522,13 +897,20 @@ export component MainWindow inherits Window {
     }
 
     // =================== CHAT ===================
-    VerticalLayout {
+    Rectangle {
         visible: root.screen == "chat";
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
         // header
         Rectangle {
             height: root.safe-top + 58px;
             background: Theme.bg;
-            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+            Rectangle { x: 0px; y: parent.height - 1px; width: 100%; height: 1px; background: Theme.line; }
             Rectangle {
                 x: 8px;
                 y: root.safe-top + 10px;
@@ -543,22 +925,46 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 x: 102px;
                 y: root.safe-top + 10px;
-                width: parent.width - 114px;
+                width: parent.width - 114px - (root.chat-can-voice ? 48px : 0px);
                 height: 38px;
                 alignment: center;
                 spacing: 1px;
                 Text { text: root.chat-name; font-size: 15px; font-weight: 600; color: Theme.ink; overflow: elide; }
-                Text { text: root.busy ? "● mengetik..." : "● online"; font-size: 12px; color: Theme.muted; }
+                Text { text: root.busy ? (root.rec ? "● merekam suara..." : "● mengetik...") : "● online"; font-size: 12px; color: Theme.muted; }
+            }
+            if root.chat-can-voice: Rectangle {
+                x: parent.width - 48px;
+                y: root.safe-top + 10px;
+                width: 38px;
+                height: 38px;
+                border-radius: 19px;
+                background: vt.pressed ? Theme.surface : transparent;
+                Icon {
+                    d: "M4 9v6h4l5 4V5L8 9H4zM16.5 8.5a5 5 0 010 7";
+                    c: root.vn-on ? Theme.accent : Theme.muted;
+                    x: 8px;
+                    y: 8px;
+                }
+                if !root.vn-on: Rectangle {
+                    x: 8px;
+                    y: 18px;
+                    width: 22px;
+                    height: 2px;
+                    background: Theme.muted;
+                    transform-rotation: -45deg;
+                }
+                vt := TouchArea { clicked => { root.set-vn-on(!root.vn-on); } }
             }
         }
         // pesan
         msg-fl := Flickable {
             VerticalLayout {
+                alignment: start;
                 padding: 14px;
                 spacing: 8px;
-                for m in root.msgs: HorizontalLayout {
+                for m[i] in root.msgs: HorizontalLayout {
                     alignment: m.mine ? end : start;
-                    Bubble { m: m; max-w: root.width * 0.8; }
+                    Bubble { m: m; max-w: root.width * 0.8; play => { root.play-msg(i); } }
                 }
                 if root.busy: HorizontalLayout {
                     alignment: start;
@@ -588,17 +994,17 @@ export component MainWindow inherits Window {
         // footer
         Rectangle {
             background: Theme.bg;
-            min-height: root.safe-bottom + 66px;
-            preferred-height: root.safe-bottom + max(66px, min(120px, inp.preferred-height + 24px) + 22px);
-            Rectangle { height: 1px; background: Theme.line; }
+            vertical-stretch: 0;
+            height: root.safe-bottom + 20px + pill.height;
+            Rectangle { x: 0px; y: 0px; width: 100%; height: 1px; background: Theme.line; }
             HorizontalLayout {
                 padding: 10px;
                 padding-bottom: root.safe-bottom + 10px;
                 spacing: 8px;
-                Rectangle {
+                pill := Rectangle {
                     border-radius: 22px;
                     background: Theme.surface;
-                    min-height: 44px;
+                    height: max(44px, min(120px, inp.height + 24px));
                     Text {
                         x: 16px;
                         text: "Ketik pesan";
@@ -612,6 +1018,7 @@ export component MainWindow inherits Window {
                         y: 12px;
                         width: parent.width - 32px;
                         height: max(20px, min(96px, self.preferred-height));
+                        vertical-stretch: 0;
                         text <=> root.draft;
                         wrap: word-wrap;
                         single-line: false;
@@ -635,17 +1042,25 @@ export component MainWindow inherits Window {
             }
         }
     }
+    }
 
     // =================== NAV BAWAH ===================
     if root.show-nav: Rectangle {
-        y: root.height - 64px - root.safe-bottom;
-        height: 64px + root.safe-bottom;
+        x: 0px;
+        width: root.width;
+        height: 66px + root.safe-bottom;
+        y: root.height - self.height;
         background: Theme.bg;
-        Rectangle { height: 1px; background: Theme.line; }
+        drop-shadow-blur: 18px;
+        drop-shadow-color: #00000026;
+        drop-shadow-offset-y: -2px;
+        Rectangle { x: 0px; y: 0px; width: 100%; height: 1px; background: Theme.line; }
         HorizontalLayout {
-            padding-bottom: root.safe-bottom;
+            padding-top: 4px;
+            padding-bottom: root.safe-bottom + 4px;
             NavItem { d: "M4 11l8-7 8 7M6 9.5V20h12V9.5M10 20v-6h4v6"; label: "Beranda"; on: root.screen == "home"; tapped => { root.goto("home"); } }
             NavItem { d: "M5 5h14a2 2 0 012 2v8a2 2 0 01-2 2h-7l-5 4v-4H5a2 2 0 01-2-2V7a2 2 0 012-2zM8 10h8M8 13h5"; label: "Obrolan"; on: root.screen == "recent"; tapped => { root.goto("recent"); } }
+            NavItem { d: "M12 3a3 3 0 00-3 3v6a3 3 0 006 0V6a3 3 0 00-3-3zM6 11a6 6 0 0012 0M12 17v4M9 21h6"; label: "Voice"; on: root.screen == "voice"; tapped => { root.goto("voice"); } }
             NavItem { d: "M12 9a3 3 0 100 6 3 3 0 000-6zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"; label: "Pengaturan"; on: root.screen == "settings"; tapped => { root.goto("settings"); } }
         }
     }

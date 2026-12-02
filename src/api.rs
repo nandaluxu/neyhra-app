@@ -57,6 +57,8 @@ pub struct CharData {
     pub tagline: String,
     pub avatar: String,
     pub greeting: String,
+    pub novoice: bool,
+    pub voices: Vec<(String, String)>, // (key, label); kosong = hanya 1 suara
 }
 
 pub fn chars(server: &str, token: &str) -> Result<Vec<CharData>, String> {
@@ -79,6 +81,11 @@ pub fn chars(server: &str, token: &str) -> Result<Vec<CharData>, String> {
                     tagline: s(c, "tagline"),
                     avatar: s(c, "avatar"),
                     greeting: s(c, "greeting"),
+                    novoice: c["novoice"].as_bool().unwrap_or(false),
+                    voices: c["voices"]
+                        .as_array()
+                        .map(|v| v.iter().map(|x| (s(x, "key"), s(x, "label"))).collect())
+                        .unwrap_or_default(),
                 })
                 .filter(|c| !c.id.is_empty())
                 .collect()
@@ -86,7 +93,13 @@ pub fn chars(server: &str, token: &str) -> Result<Vec<CharData>, String> {
         .unwrap_or_default())
 }
 
-/// Kirim pesan ke /api/chat tanpa voice. hist = (peran, teks) terakhir.
+pub struct ChatReply {
+    pub id: String,
+    pub jp: String, // subtitle (kosong kalau voice mati)
+    pub vn: String, // teks untuk TTS (kosong kalau voice mati)
+}
+
+/// Kirim pesan ke /api/chat. lang = Some("jp"|"id"|"en"|"ko"|"zh") untuk minta voice note, None = teks saja.
 pub fn chat(
     server: &str,
     token: &str,
@@ -95,21 +108,28 @@ pub fn chat(
     user_name: &str,
     message: &str,
     hist: Vec<(String, String)>,
-) -> Result<String, String> {
+    lang: Option<&str>,
+) -> Result<ChatReply, String> {
     let h: Vec<Value> = hist.into_iter().map(|(r, x)| json!([r, x])).collect();
+    let voice = match lang {
+        Some(l) => json!({ "on": true, "lang": l }),
+        None => json!({ "on": false }),
+    };
     let j = post(
         server,
         "/api/chat",
         token,
         json!({
             "clientId": cid, "char": char_id, "message": message,
-            "userName": user_name, "history": h, "voice": { "on": false }
+            "userName": user_name, "history": h, "voice": voice
         }),
     )?;
-    j["id"]
-        .as_str()
-        .map(String::from)
-        .ok_or_else(|| "Balasan kosong".to_string())
+    let id = j["id"].as_str().map(String::from).ok_or_else(|| "Balasan kosong".to_string())?;
+    Ok(ChatReply {
+        id,
+        jp: j["jpText"].as_str().unwrap_or("").to_string(),
+        vn: j["vn"].as_str().unwrap_or("").to_string(),
+    })
 }
 
 /// Ambil gambar lalu kecilkan -> (rgba, lebar, tinggi)
@@ -131,4 +151,55 @@ pub fn avatar(server: &str, url: &str) -> Option<(Vec<u8>, u32, u32)> {
 
 pub fn logout(server: &str, token: &str) {
     let _ = post(server, "/api/auth/logout", token, json!({}));
+}
+
+/// Cek kode voice ke server (POST /api/unlock). Salah -> Err("Kode salah").
+pub fn unlock(server: &str, code: &str) -> Result<(), String> {
+    post(server, "/api/unlock", "", json!({ "code": code })).map(|_| ())
+}
+
+pub struct TtsErr {
+    pub status: u16, // 0 = gagal jaringan
+    pub msg: String,
+}
+
+/// Teks -> mp3 lewat POST /api/tts (sama dengan voice note di web).
+pub fn tts(
+    server: &str,
+    token: &str,
+    code: &str,
+    char_id: &str,
+    text: &str,
+    voice: &str,
+) -> Result<Vec<u8>, TtsErr> {
+    let code: String = code.chars().filter(|c| (' '..='~').contains(c)).collect();
+    let mut rq = agent()
+        .post(&format!("{}/api/tts", base(server)))
+        .set("Content-Type", "application/json")
+        .set("x-voice-code", code.trim());
+    if !token.is_empty() {
+        rq = rq.set("Authorization", &format!("Bearer {token}"));
+    }
+    match rq.send_json(json!({ "char": char_id, "text": text, "voice": voice })) {
+        Ok(resp) => {
+            let mut buf = Vec::new();
+            resp.into_reader()
+                .take(12_000_000)
+                .read_to_end(&mut buf)
+                .map_err(|_| TtsErr { status: 0, msg: "Audio terputus, coba lagi".into() })?;
+            if buf.is_empty() {
+                return Err(TtsErr { status: 0, msg: "Audio kosong".into() });
+            }
+            Ok(buf)
+        }
+        Err(ureq::Error::Status(status, r)) => {
+            let msg = r
+                .into_json::<Value>()
+                .ok()
+                .and_then(|j| j.get("error").and_then(|x| x.as_str()).map(String::from))
+                .unwrap_or_else(|| "Gagal membuat suara".into());
+            Err(TtsErr { status, msg })
+        }
+        Err(_) => Err(TtsErr { status: 0, msg: "Gagal terhubung ke server".into() }),
+    }
 }

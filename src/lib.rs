@@ -1,6 +1,7 @@
 slint::include_modules!();
 
 mod api;
+mod audio;
 mod config;
 mod store;
 
@@ -18,6 +19,10 @@ struct App {
     chars: Vec<api::CharData>,
     cur: String,
     query: String,
+    // Voice AI
+    v_query: String,
+    v_seq: i32,
+    playing: String, // nama file mp3 yang sedang diputar ("" = tidak ada)
 }
 type Shared = Arc<Mutex<App>>;
 
@@ -116,7 +121,126 @@ fn rebuild_recents(ui: &MainWindow, app: &Shared) {
     ui.set_recents(ModelRc::from(Rc::new(VecModel::from(items))));
 }
 
-fn rebuild_msgs(ui: &MainWindow, app: &Shared) {
+
+const VOICE_MAX: usize = 800;
+
+fn lang_of(d: &store::Data) -> String {
+    match d.v_lang.as_str() {
+        "id" | "jp" | "en" | "ko" | "zh" => d.v_lang.clone(),
+        _ => "jp".to_string(),
+    }
+}
+
+/// key suara yang dipakai untuk karakter ini (pilihan user, atau yang pertama)
+fn voice_key(a: &App, c: &api::CharData) -> String {
+    if c.voices.len() < 2 {
+        return String::new();
+    }
+    match a.data.v_voice.get(&c.id) {
+        Some(k) if c.voices.iter().any(|v| &v.0 == k) => k.clone(),
+        _ => c.voices[0].0.clone(),
+    }
+}
+
+fn rebuild_voice(ui: &MainWindow, app: &Shared) {
+    let a = app.lock().unwrap();
+    let q = a.v_query.trim().to_lowercase();
+
+    let list: Vec<VoiceChar> = a
+        .chars
+        .iter()
+        .filter(|c| !c.novoice)
+        .filter(|c| q.is_empty() || c.name.to_lowercase().contains(&q) || c.id.to_lowercase().contains(&q))
+        .map(|c| {
+            let av = avatar_of(&c.id);
+            VoiceChar {
+                id: c.id.clone().into(),
+                name: c.name.clone().into(),
+                initial: initial(&c.name),
+                has_avatar: av.is_some(),
+                avatar: av.unwrap_or_default(),
+                voices: if c.voices.len() > 1 { c.voices.len() as i32 } else { 0 },
+                on: c.id == a.data.v_char,
+            }
+        })
+        .collect();
+    ui.set_v_chars(ModelRc::from(Rc::new(VecModel::from(list))));
+
+    match a.chars.iter().find(|c| c.id == a.data.v_char && !c.novoice) {
+        Some(c) => {
+            ui.set_v_char_picked(true);
+            ui.set_v_char_name(c.name.clone().into());
+            ui.set_v_char_initial(initial(&c.name));
+            match avatar_of(&c.id) {
+                Some(img) => {
+                    ui.set_v_char_avatar(img);
+                    ui.set_v_char_has_avatar(true);
+                }
+                None => ui.set_v_char_has_avatar(false),
+            }
+            let cur = voice_key(&a, c);
+            let opts: Vec<VoiceOpt> = if c.voices.len() > 1 {
+                c.voices
+                    .iter()
+                    .map(|(k, l)| VoiceOpt { key: k.clone().into(), label: l.clone().into(), on: *k == cur })
+                    .collect()
+            } else {
+                vec![]
+            };
+            ui.set_v_voices(ModelRc::from(Rc::new(VecModel::from(opts))));
+        }
+        None => {
+            ui.set_v_char_picked(false);
+            ui.set_v_voices(ModelRc::from(Rc::new(VecModel::<VoiceOpt>::default())));
+        }
+    }
+
+    ui.set_v_has_code(!a.data.vcode.is_empty());
+
+    let res: Vec<VoiceRes> = a
+        .data
+        .v_results
+        .iter()
+        .map(|r| {
+            let name = a.chars.iter().find(|c| c.id == r.char_id).map(|c| c.name.clone()).unwrap_or_default();
+            let av = avatar_of(&r.char_id);
+            VoiceRes {
+                id: r.id,
+                initial: initial(&name),
+                name: name.into(),
+                label: r.label.clone().into(),
+                text: r.text.clone().into(),
+                time: hhmm(r.t).into(),
+                has_avatar: av.is_some(),
+                avatar: av.unwrap_or_default(),
+                playing: a.playing == r.file,
+            }
+        })
+        .collect();
+    ui.set_v_results(ModelRc::from(Rc::new(VecModel::from(res))));
+}
+
+/// putar / hentikan satu file suara (tekan lagi = stop)
+fn toggle_file(ui: &MainWindow, app: &Shared, file: &str) {
+    let was_playing = app.lock().unwrap().playing == file;
+    audio::stop();
+    app.lock().unwrap().playing.clear();
+    if !was_playing && !file.is_empty() {
+        let path = store::voice_dir().join(file);
+        if !path.exists() {
+            toast(ui, "File suara tidak ditemukan");
+        } else {
+            match audio::play(&path.to_string_lossy()) {
+                Ok(()) => app.lock().unwrap().playing = file.to_string(),
+                Err(e) => toast(ui, &e),
+            }
+        }
+    }
+    rebuild_voice(ui, app);
+    fill_msgs(ui, app);
+}
+
+fn fill_msgs(ui: &MainWindow, app: &Shared) {
     let items: Vec<MsgItem> = {
         let a = app.lock().unwrap();
         a.data
@@ -124,12 +248,23 @@ fn rebuild_msgs(ui: &MainWindow, app: &Shared) {
             .get(&a.cur)
             .map(|h| {
                 h.iter()
-                    .map(|m| MsgItem { mine: m.r == "user", text: m.x.clone().into(), time: hhmm(m.t).into() })
+                    .map(|m| MsgItem {
+                        mine: m.r == "user",
+                        text: m.x.clone().into(),
+                        time: hhmm(m.t).into(),
+                        sub: m.jp.clone().into(),
+                        has_audio: !m.a.is_empty(),
+                        playing: !m.a.is_empty() && a.playing == m.a,
+                    })
                     .collect()
             })
             .unwrap_or_default()
     };
     ui.set_msgs(ModelRc::from(Rc::new(VecModel::from(items))));
+}
+
+fn rebuild_msgs(ui: &MainWindow, app: &Shared) {
+    fill_msgs(ui, app);
     scroll_later(ui);
 }
 
@@ -150,6 +285,7 @@ fn load_chars(w: &Weak<MainWindow>, app: &Shared) {
                     u.set_loading(false);
                     rebuild_chars(u, &a2);
                     rebuild_recents(u, &a2);
+                    rebuild_voice(u, &a2);
                 });
                 // avatar diunduh 4 thread paralel
                 let queue = Arc::new(Mutex::new(urls));
@@ -168,6 +304,7 @@ fn load_chars(w: &Weak<MainWindow>, app: &Shared) {
                                 AV.with(|m| m.borrow_mut().insert(id, Image::from_rgba8(buf)));
                                 rebuild_chars(u, &app);
                                 rebuild_recents(u, &app);
+                                rebuild_voice(u, &app);
                             });
                         }
                     });
@@ -186,7 +323,32 @@ fn load_chars(w: &Weak<MainWindow>, app: &Shared) {
 pub fn run() {
     let ui = MainWindow::new().unwrap();
     let data = store::load();
-    let app: Shared = Arc::new(Mutex::new(App { data, chars: vec![], cur: String::new(), query: String::new() }));
+    let app: Shared = Arc::new(Mutex::new(App {
+        data,
+        chars: vec![],
+        cur: String::new(),
+        query: String::new(),
+        v_query: String::new(),
+        v_seq: 0,
+        playing: String::new(),
+    }));
+    {
+        // lanjutkan penomoran id dari hasil yang sudah tersimpan (mp3 disimpan permanen di folder voice)
+        let mut a = app.lock().unwrap();
+        a.v_seq = a.data.v_results.iter().map(|r| r.id).max().unwrap_or(0);
+    }
+
+    // kosongkan data contoh dari app.slint (cuma buat preview)
+    ui.set_screen("login".into());
+    ui.set_chars(ModelRc::from(Rc::new(VecModel::<CharItem>::default())));
+    ui.set_recents(ModelRc::from(Rc::new(VecModel::<RecentItem>::default())));
+    ui.set_msgs(ModelRc::from(Rc::new(VecModel::<MsgItem>::default())));
+    ui.set_char_total(0);
+    ui.set_chat_name("".into());
+    ui.set_chat_initial("".into());
+    ui.set_account_name("".into());
+
+    rebuild_voice(&ui, &app);
 
     #[cfg(target_os = "android")]
     {
@@ -200,6 +362,8 @@ pub fn run() {
         ui.set_server(a.data.server.clone().into());
         ui.set_account_name(a.data.name.clone().into());
         ui.set_guest(a.data.guest);
+        ui.set_vn_on(!a.data.v_note_off);
+        ui.set_vn_lang(lang_of(&a.data).into());
         if !a.data.token.is_empty() || a.data.guest {
             ui.set_screen("home".into());
         }
@@ -270,6 +434,9 @@ pub fn run() {
             if to == "recent" {
                 rebuild_recents(&ui, &app);
             }
+            if to == "voice" {
+                rebuild_voice(&ui, &app);
+            }
             ui.set_screen(to);
         });
     }
@@ -295,6 +462,7 @@ pub fn run() {
                 let mut a = app.lock().unwrap();
                 let Some(c) = a.chars.iter().find(|c| c.id == id) else { return };
                 let (name, greet) = (c.name.clone(), c.greeting.clone());
+                ui.set_chat_can_voice(!c.novoice);
                 ui.set_chat_name(name.clone().into());
                 ui.set_chat_initial(initial(&name));
                 match avatar_of(&id) {
@@ -307,7 +475,7 @@ pub fn run() {
                 a.cur = id.clone();
                 // sapaan karakter: pesan pembuka pertama (sama seperti web)
                 if !greet.trim().is_empty() && a.data.hist.get(&id).map(|h| h.is_empty()).unwrap_or(true) {
-                    a.data.hist.entry(id.clone()).or_default().push(store::Msg { r: "char".into(), x: greet, t: store::now() });
+                    a.data.hist.entry(id.clone()).or_default().push(store::Msg { r: "char".into(), x: greet, t: store::now(), ..Default::default() });
                     store::save(&a.data);
                 }
             }
@@ -326,35 +494,82 @@ pub fn run() {
             if text.is_empty() {
                 return;
             }
-            let (server, token, cid, name, cur, hist) = {
+            let (server, token, cid, name, cur, hist, vparams) = {
                 let mut a = app.lock().unwrap();
                 let cur = a.cur.clone();
                 let h = a.data.hist.entry(cur.clone()).or_default();
                 let prior: Vec<(String, String)> =
                     h.iter().rev().take(24).rev().map(|m| (m.r.clone(), m.x.clone())).collect();
-                h.push(store::Msg { r: "user".into(), x: text.clone(), t: store::now() });
+                h.push(store::Msg { r: "user".into(), x: text.clone(), t: store::now(), ..Default::default() });
                 store::save(&a.data);
                 let nm = if a.data.name.is_empty() { "Kamu".to_string() } else { a.data.name.clone() };
-                (a.data.server.clone(), a.data.token.clone(), a.data.cid.clone(), nm, cur, prior)
+                // voice note: nyala + karakter punya suara + ada kode -> (bahasa, kode, key suara)
+                let vp = a
+                    .chars
+                    .iter()
+                    .find(|c| c.id == cur && !c.novoice)
+                    .filter(|_| !a.data.v_note_off && !a.data.vcode.is_empty())
+                    .map(|c| (lang_of(&a.data), a.data.vcode.clone(), voice_key(&a, c)));
+                (a.data.server.clone(), a.data.token.clone(), a.data.cid.clone(), nm, cur, prior, vp)
             };
             ui.set_draft("".into());
             ui.set_busy(true);
             rebuild_msgs(&ui, &app);
             let (w, app) = (w.clone(), app.clone());
             std::thread::spawn(move || {
-                let res = api::chat(&server, &token, &cid, &cur, &name, &text, hist);
+                let lang = vparams.as_ref().map(|v| v.0.as_str());
+                let res = api::chat(&server, &token, &cid, &cur, &name, &text, hist, lang);
+                // voice note: minta mp3 untuk teks <vn>, simpan permanen
+                let mut file = String::new();
+                let mut tts_err: Option<(u16, String)> = None;
+                if let (Ok(r), Some((_, code, key))) = (&res, &vparams) {
+                    if !r.vn.trim().is_empty() {
+                        on_ui(&w, |u| u.set_rec(true));
+                        match api::tts(&server, &token, code, &cur, &r.vn, key) {
+                            Ok(bytes) => {
+                                let f = format!("c{}.mp3", store::new_id());
+                                if std::fs::write(store::voice_dir().join(&f), &bytes).is_ok() {
+                                    file = f;
+                                } else {
+                                    tts_err = Some((0, "Gagal menyimpan suara".into()));
+                                }
+                            }
+                            Err(e) => tts_err = Some((e.status, e.msg)),
+                        }
+                    }
+                }
                 on_ui(&w, move |u| {
                     u.set_busy(false);
+                    u.set_rec(false);
                     match res {
                         Ok(reply) => {
+                            let has_audio = !file.is_empty();
                             {
                                 let mut a = app.lock().unwrap();
-                                a.data.hist.entry(cur.clone()).or_default().push(store::Msg { r: "char".into(), x: reply, t: store::now() });
+                                a.data.hist.entry(cur.clone()).or_default().push(store::Msg {
+                                    r: "char".into(),
+                                    x: reply.id,
+                                    t: store::now(),
+                                    jp: if has_audio { reply.jp } else { String::new() },
+                                    vn: if has_audio { reply.vn } else { String::new() },
+                                    a: file.clone(),
+                                });
+                                if matches!(tts_err, Some((403, _))) {
+                                    a.data.vcode.clear(); // kode ditolak server; load() akan memakai kode bawaan lagi saat app dibuka
+                                }
                                 store::save(&a.data);
                             }
+                            if let Some((st, msg)) = &tts_err {
+                                toast(u, if *st == 403 { "Kode voice tidak valid" } else { msg.as_str() });
+                                rebuild_voice(u, &app);
+                            }
                             // kalau user sudah pindah chat, balasan tetap tersimpan di log karakter aslinya
-                            if app.lock().unwrap().cur == cur {
+                            let here = app.lock().unwrap().cur == cur;
+                            if here {
                                 rebuild_msgs(u, &app);
+                                if has_audio {
+                                    toggle_file(u, &app, &file); // langsung diputar
+                                }
                             }
                             rebuild_recents(u, &app);
                         }
@@ -365,6 +580,38 @@ pub fn run() {
                     }
                 });
             });
+        });
+    }
+    {
+        let (w, app) = (ui.as_weak(), app.clone());
+        ui.on_play_msg(move |idx| {
+            let ui = w.unwrap();
+            let file = {
+                let a = app.lock().unwrap();
+                a.data.hist.get(&a.cur).and_then(|h| h.get(idx as usize)).map(|m| m.a.clone()).unwrap_or_default()
+            };
+            toggle_file(&ui, &app, &file);
+        });
+    }
+    {
+        let (w, app) = (ui.as_weak(), app.clone());
+        ui.on_set_vn_on(move |on| {
+            let ui = w.unwrap();
+            ui.set_vn_on(on);
+            let mut a = app.lock().unwrap();
+            a.data.v_note_off = !on;
+            store::save(&a.data);
+            drop(a);
+            toast(&ui, if on { "Voice note nyala" } else { "Voice note mati" });
+        });
+    }
+    {
+        let (w, app) = (ui.as_weak(), app.clone());
+        ui.on_set_vn_lang(move |l| {
+            w.unwrap().set_vn_lang(l.clone());
+            let mut a = app.lock().unwrap();
+            a.data.v_lang = l.to_string();
+            store::save(&a.data);
         });
     }
 
@@ -419,7 +666,227 @@ pub fn run() {
         });
     }
 
+    // ---- Voice AI ----
+    {
+        let w = ui.as_weak();
+        ui.on_v_text_edited(move |t| {
+            let ui = w.unwrap();
+            let n = t.chars().count();
+            if n > VOICE_MAX {
+                let cut: String = t.chars().take(VOICE_MAX).collect();
+                ui.set_v_text(cut.into());
+                ui.set_v_count(VOICE_MAX as i32);
+            } else {
+                ui.set_v_count(n as i32);
+            }
+        });
+    }
+    {
+        let w = ui.as_weak();
+        ui.on_v_tag(move |tag| {
+            let ui = w.unwrap();
+            let cur = ui.get_v_text().to_string();
+            let ins = format!("[{}] ", tag);
+            let n = cur.chars().count() + ins.chars().count();
+            if n > VOICE_MAX {
+                toast(&ui, "Teks sudah mentok 800 karakter");
+                return;
+            }
+            ui.set_v_text(format!("{cur}{ins}").into());
+            ui.set_v_count(n as i32);
+        });
+    }
+    {
+        let (w, app) = (ui.as_weak(), app.clone());
+        ui.on_v_search(move |q| {
+            app.lock().unwrap().v_query = q.to_string();
+            rebuild_voice(&w.unwrap(), &app);
+        });
+    }
+    {
+        let (w, app) = (ui.as_weak(), app.clone());
+        ui.on_v_pick(move |id| {
+            let ui = w.unwrap();
+            {
+                let mut a = app.lock().unwrap();
+                a.data.v_char = id.to_string();
+                a.v_query.clear();
+                store::save(&a.data);
+            }
+            ui.set_v_pick_open(false);
+            rebuild_voice(&ui, &app);
+        });
+    }
+    {
+        let (w, app) = (ui.as_weak(), app.clone());
+        ui.on_v_voice(move |key| {
+            {
+                let mut a = app.lock().unwrap();
+                let cid = a.data.v_char.clone();
+                a.data.v_voice.insert(cid, key.to_string());
+                store::save(&a.data);
+            }
+            rebuild_voice(&w.unwrap(), &app);
+        });
+    }
+    {
+        let (w, app) = (ui.as_weak(), app.clone());
+        ui.on_v_unlock(move |code| {
+            let ui = w.unwrap();
+            let code: String = code.chars().filter(|c| (' '..='~').contains(c)).collect::<String>().trim().to_string();
+            if code.is_empty() || ui.get_v_unlock_busy() {
+                return;
+            }
+            ui.set_v_code_error("".into());
+            ui.set_v_unlock_busy(true);
+            let server = app.lock().unwrap().data.server.clone();
+            let (w, app) = (w.clone(), app.clone());
+            std::thread::spawn(move || {
+                let res = api::unlock(&server, &code);
+                on_ui(&w, move |u| {
+                    u.set_v_unlock_busy(false);
+                    match res {
+                        Ok(()) => {
+                            {
+                                let mut a = app.lock().unwrap();
+                                a.data.vcode = code;
+                                store::save(&a.data);
+                            }
+                            rebuild_voice(u, &app);
+                            toast(u, "Kode voice aktif");
+                        }
+                        Err(e) => {
+                            let msg = if e == "Kode salah" {
+                                "Kode salah. Tanya owner untuk petunjuknya.".to_string()
+                            } else {
+                                e
+                            };
+                            u.set_v_code_error(msg.into());
+                        }
+                    }
+                });
+            });
+        });
+    }
+    {
+        let (w, app) = (ui.as_weak(), app.clone());
+        ui.on_v_generate(move || {
+            let ui = w.unwrap();
+            if ui.get_v_busy() {
+                return;
+            }
+            let text: String = ui.get_v_text().trim().chars().take(VOICE_MAX).collect();
+            if text.is_empty() {
+                return;
+            }
+            let (server, token, code, ch, key) = {
+                let a = app.lock().unwrap();
+                let Some(c) = a.chars.iter().find(|c| c.id == a.data.v_char && !c.novoice) else {
+                    toast(&ui, "Pilih karakter dulu");
+                    return;
+                };
+                if a.data.vcode.is_empty() {
+                    toast(&ui, "Masukkan kode voice dulu");
+                    return;
+                }
+                let key = voice_key(&a, c);
+                let label = c.voices.iter().find(|v| v.0 == key).map(|v| v.1.clone()).unwrap_or_default();
+                (a.data.server.clone(), a.data.token.clone(), a.data.vcode.clone(), (c.id.clone(), label), key)
+            };
+            ui.set_v_busy(true);
+            let (w, app) = (w.clone(), app.clone());
+            std::thread::spawn(move || {
+                let res = api::tts(&server, &token, &code, &ch.0, &text, &key).and_then(|bytes| {
+                    // simpan permanen di folder voice
+                    let f = format!("v{}.mp3", store::new_id());
+                    std::fs::write(store::voice_dir().join(&f), &bytes)
+                        .map(|_| f)
+                        .map_err(|_| api::TtsErr { status: 0, msg: "Gagal menyimpan suara".into() })
+                });
+                on_ui(&w, move |u| {
+                    u.set_v_busy(false);
+                    match res {
+                        Ok(file) => {
+                            {
+                                let mut a = app.lock().unwrap();
+                                a.v_seq += 1;
+                                let id = a.v_seq;
+                                a.data.v_results.insert(
+                                    0,
+                                    store::VNote { id, char_id: ch.0, label: ch.1, text, t: store::now(), file: file.clone() },
+                                );
+                                store::save(&a.data);
+                            }
+                            toggle_file(u, &app, &file); // langsung diputar (sama seperti di web)
+                        }
+                        Err(e) if e.status == 403 => {
+                            // kode ditolak server -> hapus kode (app berikutnya memakai kode bawaan lagi)
+                            {
+                                let mut a = app.lock().unwrap();
+                                a.data.vcode.clear();
+                                store::save(&a.data);
+                            }
+                            rebuild_voice(u, &app);
+                            toast(u, "Kode voice tidak valid");
+                        }
+                        Err(e) => toast(u, &e.msg),
+                    }
+                });
+            });
+        });
+    }
+    {
+        let (w, app) = (ui.as_weak(), app.clone());
+        ui.on_v_play(move |id| {
+            let file = app
+                .lock()
+                .unwrap()
+                .data
+                .v_results
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| r.file.clone())
+                .unwrap_or_default();
+            toggle_file(&w.unwrap(), &app, &file);
+        });
+    }
+    {
+        let (w, app) = (ui.as_weak(), app.clone());
+        ui.on_v_delete(move |id| {
+            let ui = w.unwrap();
+            let file = {
+                let mut a = app.lock().unwrap();
+                let Some(pos) = a.data.v_results.iter().position(|r| r.id == id) else { return };
+                let r = a.data.v_results.remove(pos);
+                store::save(&a.data);
+                r.file
+            };
+            if app.lock().unwrap().playing == file {
+                audio::stop();
+                app.lock().unwrap().playing.clear();
+            }
+            let _ = std::fs::remove_file(store::voice_dir().join(&file));
+            rebuild_voice(&ui, &app);
+        });
+    }
+    // reset tombol putar kalau audio sudah selesai
+    let play_timer = slint::Timer::default();
+    {
+        let (w, app) = (ui.as_weak(), app.clone());
+        play_timer.start(slint::TimerMode::Repeated, Duration::from_millis(600), move || {
+            let playing = !app.lock().unwrap().playing.is_empty();
+            if playing && !audio::is_playing() {
+                app.lock().unwrap().playing.clear();
+                if let Some(u) = w.upgrade() {
+                    rebuild_voice(&u, &app);
+                    fill_msgs(&u, &app);
+                }
+            }
+        });
+    }
+
     ui.run().unwrap();
+    drop(play_timer);
 }
 
 #[cfg(target_os = "android")]
@@ -428,6 +895,7 @@ fn android_main(app: slint::android::AndroidApp) {
     if let Some(p) = app.internal_data_path() {
         store::set_dir(p);
     }
+    audio::set_vm(app.vm_as_ptr() as usize);
     slint::android::init(app).unwrap();
     run();
 }
