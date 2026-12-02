@@ -376,11 +376,26 @@ component VoiceNote inherits Rectangle {
     }
 }
 
+// transisi halaman: muncul dengan fade + geser naik sedikit
+component Page inherits Rectangle {
+    property <float> t: 0;
+    animate t { duration: 260ms; easing: cubic-bezier(0.22, 0.8, 0.3, 1); }
+    x: 0px;
+    y: (1 - self.t) * 18px;
+    width: parent.width;
+    height: parent.height;
+    opacity: self.t;
+    init => { self.t = 1; }
+    @children
+}
+
 component NavItem inherits Rectangle {
     in property <string> d;
     in property <string> label;
     in property <bool> on;
     callback tapped();
+    opacity: nav-ta.pressed ? 0.5 : 1.0;
+    animate opacity { duration: 120ms; }
     VerticalLayout {
         alignment: center;
         spacing: 4px;
@@ -403,7 +418,7 @@ component NavItem inherits Rectangle {
             overflow: elide;
         }
     }
-    TouchArea { clicked => { root.tapped(); } }
+    nav-ta := TouchArea { clicked => { root.tapped(); } }
 }
 
 component Seg inherits Rectangle {
@@ -437,6 +452,7 @@ export component MainWindow inherits Window {
     // UBAH nilai ini buat lihat halaman lain di preview: "login" | "home" | "recent" | "voice" | "settings" | "chat"
     in-out property <string> screen: "home";
     in-out property <string> draft;
+    in-out property <string> home-query;
     in property <bool> busy;
     in property <bool> loading;
     in property <bool> login-busy;
@@ -525,6 +541,7 @@ export component MainWindow inherits Window {
     callback save-server(string);
     callback logout();
     callback goto(string);
+    callback back();
     callback refresh();
 
     public function scroll-bottom() {
@@ -540,8 +557,19 @@ export component MainWindow inherits Window {
 
     property <bool> show-nav: root.screen == "home" || root.screen == "recent" || root.screen == "voice" || root.screen == "settings";
 
+    // tombol back Android (dan Esc di desktop) ditangani di sini; event dari TextInput naik ke sini
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                root.back();
+                return accept;
+            }
+            return reject;
+        }
     // =================== LOGIN ===================
-    if root.screen == "login": Rectangle {
+    if root.screen == "login": Page {
+        Rectangle {
         VerticalLayout {
             padding-left: 28px;
             padding-right: 28px;
@@ -587,9 +615,11 @@ export component MainWindow inherits Window {
             Btn { label: "Lanjut tanpa akun"; solid: false; tapped => { root.guest-login(); } }
         }
     }
+    }
 
     // =================== BERANDA ===================
-    if root.screen == "home": Flickable {
+    if root.screen == "home": Page {
+        Flickable {
         x: 0px;
         y: 0px;
         width: root.width;
@@ -642,7 +672,8 @@ export component MainWindow inherits Window {
                             vertical-alignment: center;
                             font-size: 15px;
                             color: Theme.ink;
-                            edited => { root.search(self.text); }
+                            init => { self.text = root.home-query; }
+                            edited => { root.home-query = self.text; root.search(self.text); }
                         }
                     }
                 }
@@ -685,9 +716,11 @@ export component MainWindow inherits Window {
             }
         }
     }
+    }
 
     // =================== OBROLAN TERAKHIR ===================
-    if root.screen == "recent": Flickable {
+    if root.screen == "recent": Page {
+        Flickable {
         x: 0px;
         y: 0px;
         width: root.width;
@@ -731,9 +764,11 @@ export component MainWindow inherits Window {
             }
         }
     }
+    }
 
     // =================== VOICE AI ===================
-    if root.screen == "voice": Flickable {
+    if root.screen == "voice": Page {
+        Flickable {
         x: 0px;
         y: 0px;
         width: root.width;
@@ -968,9 +1003,11 @@ export component MainWindow inherits Window {
             }
         }
     }
+    }
 
     // =================== PENGATURAN ===================
-    if root.screen == "settings": Flickable {
+    if root.screen == "settings": Page {
+        Flickable {
         x: 0px;
         y: 0px;
         width: root.width;
@@ -1036,11 +1073,15 @@ export component MainWindow inherits Window {
             Btn { label: "Simpan alamat"; solid: false; tapped => { root.save-server(srv-f.text); } }
         }
     }
+    }
 
     // =================== CHAT ===================
     Rectangle {
+        property <float> ct: root.screen == "chat" ? 1.0 : 0.0;
+        animate ct { duration: 260ms; easing: cubic-bezier(0.22, 0.8, 0.3, 1); }
         visible: root.screen == "chat";
-        x: 0px;
+        opacity: self.ct;
+        x: (1 - self.ct) * 28px;
         y: 0px;
         width: root.width;
         height: root.height;
@@ -1252,8 +1293,12 @@ export component MainWindow inherits Window {
 
     // =================== TOAST ===================
     if root.toast != "": Rectangle {
+        property <float> tt: 0;
+        animate tt { duration: 220ms; easing: ease-out; }
+        init => { self.tt = 1; }
+        opacity: self.tt;
         x: (root.width - self.width) / 2;
-        y: root.height - 150px - root.safe-bottom;
+        y: root.height - 150px - root.safe-bottom + (1 - self.tt) * 12px;
         width: min(root.width - 40px, t-txt.preferred-width + 32px);
         height: 36px;
         border-radius: 18px;
@@ -1268,5 +1313,6 @@ export component MainWindow inherits Window {
             vertical-alignment: center;
             overflow: elide;
         }
+    }
     }
 }

@@ -776,6 +776,29 @@ pub fn run() {
         });
     }
     {
+        // tombol back: chat -> obrolan terakhir -> beranda; di beranda tekan 2x (dalam 2 detik) untuk keluar
+        let w = ui.as_weak();
+        let last_back: Rc<RefCell<Option<Instant>>> = Rc::new(RefCell::new(None));
+        ui.on_back(move || {
+            let ui = w.unwrap();
+            let scr = ui.get_screen();
+            match scr.as_str() {
+                "chat" => ui.invoke_goto("recent".into()),
+                "recent" | "voice" | "settings" => ui.invoke_goto("home".into()),
+                _ => {
+                    let now = Instant::now();
+                    let again = last_back.borrow().map(|t| now.duration_since(t) < Duration::from_secs(2)).unwrap_or(false);
+                    if again {
+                        let _ = slint::quit_event_loop();
+                    } else {
+                        *last_back.borrow_mut() = Some(now);
+                        toast(&ui, "Tekan sekali lagi untuk keluar");
+                    }
+                }
+            }
+        });
+    }
+    {
         let (w, app) = (ui.as_weak(), app.clone());
         ui.on_refresh(move || load_chars(&w, &app));
     }
