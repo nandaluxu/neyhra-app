@@ -69,6 +69,36 @@ mod imp {
             None => false,
         }
     }
+
+    fn player() -> Option<GlobalRef> {
+        PLAYER.lock().unwrap().clone()
+    }
+
+    /// posisi putar sekarang (ms)
+    pub fn position_ms() -> i32 {
+        match player() {
+            Some(g) => with_env(|env| env.call_method(&g, "getCurrentPosition", "()I", &[])?.i()).unwrap_or(0),
+            None => 0,
+        }
+    }
+
+    /// durasi file (ms), 0 kalau belum diketahui
+    pub fn duration_ms() -> i32 {
+        match player() {
+            Some(g) => with_env(|env| env.call_method(&g, "getDuration", "()I", &[])?.i()).unwrap_or(0).max(0),
+            None => 0,
+        }
+    }
+
+    /// lompat ke posisi tertentu (ms)
+    pub fn seek_ms(ms: i32) {
+        if let Some(g) = player() {
+            let _ = with_env(|env| {
+                env.call_method(&g, "seekTo", "(I)V", &[JValue::Int(ms.max(0))])?;
+                Ok(())
+            });
+        }
+    }
 }
 
 #[cfg(not(target_os = "android"))]
@@ -76,9 +106,11 @@ mod imp {
     use std::{
         process::{Child, Command},
         sync::Mutex,
+        time::Instant,
     };
 
     static CHILD: Mutex<Option<Child>> = Mutex::new(None);
+    static START: Mutex<Option<Instant>> = Mutex::new(None);
 
     pub fn play(path: &str) -> Result<(), String> {
         stop();
@@ -97,6 +129,7 @@ mod imp {
         };
         let child = cmd.spawn().map_err(|_| "Tidak bisa membuka pemutar audio".to_string())?;
         *CHILD.lock().unwrap() = Some(child);
+        *START.lock().unwrap() = Some(Instant::now());
         Ok(())
     }
 
@@ -105,7 +138,18 @@ mod imp {
             let _ = c.kill();
             let _ = c.wait();
         }
+        *START.lock().unwrap() = None;
     }
+
+    pub fn position_ms() -> i32 {
+        START.lock().unwrap().map(|t| t.elapsed().as_millis() as i32).unwrap_or(0)
+    }
+
+    pub fn duration_ms() -> i32 {
+        0
+    }
+
+    pub fn seek_ms(_ms: i32) {}
 
     pub fn is_playing() -> bool {
         match CHILD.lock().unwrap().as_mut() {
@@ -115,7 +159,7 @@ mod imp {
     }
 }
 
-pub use imp::{is_playing, play, stop};
+pub use imp::{duration_ms, is_playing, play, position_ms, seek_ms, stop};
 
 #[cfg(target_os = "android")]
 pub use imp::set_vm;

@@ -13,7 +13,10 @@ App Android native. UI digambar Slint (GPU), data lewat HTTP ke server web yang 
   (dicek lewat `/api/unlock`, disimpan lokal). Ada tombol tag ekspresi `[whisper]`, `[laughing]`, dst.
   Hasil langsung diputar, bisa diputar ulang / dihentikan / dihapus. mp3 disimpan permanen di penyimpanan app (folder `voice`).
 - **Voice note di chat**: kalau karakter punya suara, balasannya jadi pesan suara (teks + subtitle tetap tampil, langsung diputar,
-  bisa diputar ulang kapan saja). Nyala/mati lewat ikon speaker di header chat atau Pengaturan; bahasa voice
+  bisa diputar ulang kapan saja). Animasinya sama dengan web: waveform terisi mengikuti posisi putar (tap waveform = lompat),
+  durasi berjalan, cincin berdenyut di tombol play, subtitle (Indonesia + Jepang) membuka pelan dengan kata muncul satu-satu lalu
+  meredup saat berhenti (tap subtitle = tutup), dan indikator "merekam suara" (mic + batang equalizer) saat suara dibuat. Waveform
+  dibaca langsung dari frame mp3 (`src/wave.rs`), tanpa library decoder. Nyala/mati lewat ikon speaker di header chat atau Pengaturan; bahasa voice
   (Indonesia/Jepang/Inggris/Korea/Mandarin) juga di Pengaturan. Kode voice bawaan sudah terisi (`DEFAULT_VOICE_CODE` di `src/config.rs`).
 - Pengaturan: tema (otomatis/terang/gelap), alamat server, keluar
 

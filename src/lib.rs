@@ -4,14 +4,15 @@ mod api;
 mod audio;
 mod config;
 mod store;
+mod wave;
 
-use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel, Weak};
+use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel, Weak};
 use std::{
     cell::RefCell,
     collections::HashMap,
     rc::Rc,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 struct App {
@@ -23,12 +24,20 @@ struct App {
     v_query: String,
     v_seq: i32,
     playing: String, // nama file mp3 yang sedang diputar ("" = tidak ada)
+    waves: HashMap<String, (f32, Vec<f32>)>, // file mp3 -> (durasi detik, energi 120 nilai) untuk waveform
+    open_sub: String,                        // file voice note yang subtitle-nya sedang terbuka
+    sub_t0: Option<Instant>,                 // awal kata subtitle muncul bertahap (None = tampil penuh)
 }
 type Shared = Arc<Mutex<App>>;
 
 thread_local! {
     // gambar avatar (Image tidak Send, jadi hanya hidup di thread UI)
     static AV: RefCell<HashMap<String, Image>> = RefCell::new(HashMap::new());
+    // daftar pesan chat: satu model yang dipakai terus, baris di-update di tempat (bukan dibuat ulang)
+    // supaya animasi voice note (subtitle membuka, cincin play) tidak ke-reset tiap ada perubahan
+    static MSGS: Rc<VecModel<MsgItem>> = Rc::new(VecModel::default());
+    // model batang waveform per file (dipakai ulang supaya baris dianggap tidak berubah)
+    static WM: RefCell<HashMap<String, ModelRc<f32>>> = RefCell::new(HashMap::new());
 }
 
 fn avatar_of(id: &str) -> Option<Image> {
@@ -225,42 +234,202 @@ fn toggle_file(ui: &MainWindow, app: &Shared, file: &str) {
     let was_playing = app.lock().unwrap().playing == file;
     audio::stop();
     app.lock().unwrap().playing.clear();
+    let mut started = false;
     if !was_playing && !file.is_empty() {
         let path = store::voice_dir().join(file);
         if !path.exists() {
             toast(ui, "File suara tidak ditemukan");
         } else {
             match audio::play(&path.to_string_lossy()) {
-                Ok(()) => app.lock().unwrap().playing = file.to_string(),
+                Ok(()) => {
+                    app.lock().unwrap().playing = file.to_string();
+                    started = true;
+                }
                 Err(e) => toast(ui, &e),
             }
         }
     }
+    let mut last = false;
+    if started {
+        // subtitle membuka; kalau tadinya tertutup, katanya muncul lagi dari awal (seperti web)
+        let mut a = app.lock().unwrap();
+        let h = a.data.hist.get(&a.cur);
+        let in_chat = h.map(|h| h.iter().any(|m| m.a == file)).unwrap_or(false);
+        last = h.and_then(|h| h.last()).map(|m| m.a == file).unwrap_or(false);
+        if in_chat {
+            a.sub_t0 = if a.open_sub != file { Some(Instant::now()) } else { None };
+            a.open_sub = file.to_string();
+        }
+    } else {
+        reset_play(ui);
+    }
     rebuild_voice(ui, app);
     fill_msgs(ui, app);
+    if started {
+        tick_play(ui, app);
+        if last {
+            // tunggu subtitle selesai membuka, lalu gulir supaya terlihat penuh
+            let w = ui.as_weak();
+            slint::Timer::single_shot(Duration::from_millis(380), move || {
+                if let Some(u) = w.upgrade() {
+                    u.invoke_scroll_bottom();
+                }
+            });
+        }
+    }
 }
 
-fn fill_msgs(ui: &MainWindow, app: &Shared) {
-    let items: Vec<MsgItem> = {
-        let a = app.lock().unwrap();
-        a.data
-            .hist
-            .get(&a.cur)
-            .map(|h| {
-                h.iter()
-                    .map(|m| MsgItem {
-                        mine: m.r == "user",
-                        text: m.x.clone().into(),
-                        time: hhmm(m.t).into(),
-                        sub: m.jp.clone().into(),
-                        has_audio: !m.a.is_empty(),
-                        playing: !m.a.is_empty() && a.playing == m.a,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+/// tanda * (narasi roleplay) dibuang dari subtitle, sama seperti di web
+fn clean(s: &str) -> String {
+    s.replace('*', "")
+}
+
+/// teks subtitle voice note: Indonesia + Jepang (mode "keduanya" di web)
+fn sub_of(m: &store::Msg) -> String {
+    [m.x.as_str(), m.jp.as_str()]
+        .iter()
+        .map(|s| clean(s).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `n` kata pertama dari teks (spasi dan baris baru asli tetap dipertahankan)
+fn reveal(text: &str, n: usize) -> String {
+    let (mut count, mut in_word, mut end) = (0usize, false, text.len());
+    for (i, c) in text.char_indices() {
+        if c.is_whitespace() {
+            in_word = false;
+        } else if !in_word {
+            count += 1;
+            if count > n {
+                end = i;
+                break;
+            }
+            in_word = true;
+        }
+    }
+    text[..end].trim_end().to_string()
+}
+
+/// durasi + energi suara dari file mp3 (dibaca sekali, lalu disimpan)
+fn wave_info(a: &mut App, file: &str) -> (f32, Vec<f32>) {
+    if let Some(v) = a.waves.get(file) {
+        return v.clone();
+    }
+    let v = match std::fs::read(store::voice_dir().join(file)).ok().and_then(|b| wave::analyze(&b)) {
+        Some(i) => (i.dur, i.bins),
+        None => (0.0, Vec::new()),
     };
-    ui.set_msgs(ModelRc::from(Rc::new(VecModel::from(items))));
+    a.waves.insert(file.to_string(), v.clone());
+    v
+}
+
+fn sync_msgs(items: Vec<MsgItem>) {
+    let model = MSGS.with(|m| m.clone());
+    let want = items.len();
+    for (i, it) in items.into_iter().enumerate() {
+        if i < model.row_count() {
+            model.set_row_data(i, it);
+        } else {
+            model.push(it);
+        }
+    }
+    while model.row_count() > want {
+        model.remove(model.row_count() - 1);
+    }
+}
+
+fn fill_msgs(_ui: &MainWindow, app: &Shared) {
+    let items: Vec<MsgItem> = {
+        let mut guard = app.lock().unwrap();
+        let a = &mut *guard;
+        let msgs: Vec<store::Msg> = a.data.hist.get(&a.cur).cloned().unwrap_or_default();
+        msgs.iter()
+            .map(|m| {
+                let has_audio = !m.a.is_empty();
+                let mut wave_m: ModelRc<f32> = ModelRc::default();
+                let mut dur_text = String::new();
+                let mut sub = String::new();
+                if has_audio {
+                    let (mut dur, bins) = wave_info(a, &m.a);
+                    sub = sub_of(m);
+                    if dur <= 0.0 {
+                        dur = wave::est_dur(&sub);
+                    }
+                    dur_text = wave::clock(dur);
+                    wave_m = WM.with(|c| {
+                        c.borrow_mut()
+                            .entry(m.a.clone())
+                            .or_insert_with(|| {
+                                let bars = wave::bars(&bins, wave::bar_count(dur), m.x.chars().count());
+                                ModelRc::from(Rc::new(VecModel::from(bars)))
+                            })
+                            .clone()
+                    });
+                }
+                MsgItem {
+                    mine: m.r == "user",
+                    text: m.x.clone().into(),
+                    time: hhmm(m.t).into(),
+                    sub: sub.into(),
+                    has_audio,
+                    playing: has_audio && a.playing == m.a,
+                    wave: wave_m,
+                    dur_text: dur_text.into(),
+                    sub_open: has_audio && !a.open_sub.is_empty() && a.open_sub == m.a,
+                }
+            })
+            .collect()
+    };
+    sync_msgs(items);
+}
+
+fn reset_play(ui: &MainWindow) {
+    ui.set_play_idx(-1);
+    ui.set_play_progress(0.0);
+    ui.set_play_clock("0:00".into());
+    ui.set_play_sub("".into());
+}
+
+/// dipanggil ~20x/detik: geser waveform, hitung durasi berjalan, munculkan kata subtitle satu-satu
+fn tick_play(ui: &MainWindow, app: &Shared) {
+    let file = app.lock().unwrap().playing.clone();
+    if file.is_empty() {
+        return;
+    }
+    if !audio::is_playing() {
+        // selesai diputar: tombol & waveform kembali ke awal (subtitle tetap terbuka, meredup)
+        app.lock().unwrap().playing.clear();
+        reset_play(ui);
+        rebuild_voice(ui, app);
+        fill_msgs(ui, app);
+        return;
+    }
+    let pos = audio::position_ms().max(0) as f32 / 1000.0;
+    let (idx, known_dur, sub, t0) = {
+        let a = app.lock().unwrap();
+        let hist = a.data.hist.get(&a.cur);
+        let idx = hist.and_then(|h| h.iter().position(|m| m.a == file));
+        let sub = hist.and_then(|h| h.iter().find(|m| m.a == file)).map(sub_of).unwrap_or_default();
+        let d = a.waves.get(&file).map(|w| w.0).unwrap_or(0.0);
+        (idx, d, sub, a.sub_t0)
+    };
+    let mut dur = known_dur;
+    if dur <= 0.0 {
+        dur = audio::duration_ms() as f32 / 1000.0;
+    }
+    if dur <= 0.0 {
+        dur = wave::est_dur(&sub);
+    }
+    ui.set_play_idx(idx.map(|i| i as i32).unwrap_or(-1));
+    ui.set_play_progress((pos / dur).clamp(0.0, 1.0));
+    ui.set_play_clock(wave::clock(pos).into());
+    let live = match t0 {
+        Some(t) => reveal(&sub, (t.elapsed().as_millis() / 45) as usize + 1),
+        None => sub,
+    };
+    ui.set_play_sub(live.into());
 }
 
 fn rebuild_msgs(ui: &MainWindow, app: &Shared) {
@@ -331,6 +500,9 @@ pub fn run() {
         v_query: String::new(),
         v_seq: 0,
         playing: String::new(),
+        waves: HashMap::new(),
+        open_sub: String::new(),
+        sub_t0: None,
     }));
     {
         // lanjutkan penomoran id dari hasil yang sudah tersimpan (mp3 disimpan permanen di folder voice)
@@ -342,7 +514,7 @@ pub fn run() {
     ui.set_screen("login".into());
     ui.set_chars(ModelRc::from(Rc::new(VecModel::<CharItem>::default())));
     ui.set_recents(ModelRc::from(Rc::new(VecModel::<RecentItem>::default())));
-    ui.set_msgs(ModelRc::from(Rc::new(VecModel::<MsgItem>::default())));
+    ui.set_msgs(ModelRc::from(MSGS.with(|m| m.clone())));
     ui.set_char_total(0);
     ui.set_chat_name("".into());
     ui.set_chat_initial("".into());
@@ -591,6 +763,45 @@ pub fn run() {
                 a.data.hist.get(&a.cur).and_then(|h| h.get(idx as usize)).map(|m| m.a.clone()).unwrap_or_default()
             };
             toggle_file(&ui, &app, &file);
+        });
+    }
+    // tap waveform: lompat ke posisi itu (kalau lagi diputar), atau mulai putar
+    {
+        let (w, app) = (ui.as_weak(), app.clone());
+        ui.on_wave_tap(move |idx, frac| {
+            let ui = w.unwrap();
+            let (file, now_playing, known) = {
+                let a = app.lock().unwrap();
+                let f = a.data.hist.get(&a.cur).and_then(|h| h.get(idx as usize)).map(|m| m.a.clone()).unwrap_or_default();
+                let np = !f.is_empty() && a.playing == f;
+                let d = a.waves.get(&f).map(|w| w.0).unwrap_or(0.0);
+                (f, np, d)
+            };
+            if file.is_empty() {
+                return;
+            }
+            if now_playing {
+                let dur = if known > 0.0 { known } else { audio::duration_ms() as f32 / 1000.0 };
+                if dur > 0.0 {
+                    audio::seek_ms((frac.clamp(0.0, 1.0) * dur * 1000.0) as i32);
+                    tick_play(&ui, &app);
+                }
+            } else {
+                toggle_file(&ui, &app, &file);
+            }
+        });
+    }
+    // tap subtitle: tutup manual
+    {
+        let (w, app) = (ui.as_weak(), app.clone());
+        ui.on_close_sub(move |_idx| {
+            let ui = w.unwrap();
+            {
+                let mut a = app.lock().unwrap();
+                a.open_sub.clear();
+                a.sub_t0 = None;
+            }
+            fill_msgs(&ui, &app);
         });
     }
     {
@@ -869,18 +1080,13 @@ pub fn run() {
             rebuild_voice(&ui, &app);
         });
     }
-    // reset tombol putar kalau audio sudah selesai
+    // animasi voice note: progres waveform, durasi berjalan, kata subtitle; sekaligus reset tombol kalau audio selesai
     let play_timer = slint::Timer::default();
     {
         let (w, app) = (ui.as_weak(), app.clone());
-        play_timer.start(slint::TimerMode::Repeated, Duration::from_millis(600), move || {
-            let playing = !app.lock().unwrap().playing.is_empty();
-            if playing && !audio::is_playing() {
-                app.lock().unwrap().playing.clear();
-                if let Some(u) = w.upgrade() {
-                    rebuild_voice(&u, &app);
-                    fill_msgs(&u, &app);
-                }
+        play_timer.start(slint::TimerMode::Repeated, Duration::from_millis(50), move || {
+            if let Some(u) = w.upgrade() {
+                tick_play(&u, &app);
             }
         });
     }

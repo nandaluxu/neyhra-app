@@ -2,7 +2,7 @@ import { Palette } from "std-widgets.slint";
 
 export struct CharItem { id: string, name: string, tagline: string, initial: string, avatar: image, has-avatar: bool }
 export struct RecentItem { id: string, name: string, preview: string, time: string, initial: string, avatar: image, has-avatar: bool }
-export struct MsgItem { mine: bool, text: string, time: string, sub: string, has-audio: bool, playing: bool }
+export struct MsgItem { mine: bool, text: string, time: string, sub: string, has-audio: bool, playing: bool, wave: [float], dur-text: string, sub-open: bool }
 export struct VoiceChar { id: string, name: string, initial: string, avatar: image, has-avatar: bool, voices: int, on: bool }
 export struct VoiceOpt { key: string, label: string, on: bool }
 export struct VoiceRes { id: int, name: string, label: string, text: string, time: string, initial: string, avatar: image, has-avatar: bool, playing: bool }
@@ -19,6 +19,7 @@ export global Theme {
     out property <color> accent: dark ? #8b8df8 : #5558e3;
     out property <color> ok: #30a46c;
     out property <color> rec: #e5484d;
+    out property <color> off: dark ? #3a3a40 : #d4d4d8; // batang waveform yang belum terputar
 }
 
 component Icon inherits Path {
@@ -175,7 +176,6 @@ component Tile inherits Rectangle {
 component Bubble inherits Rectangle {
     in property <MsgItem> m;
     in property <length> max-w;
-    callback play();
     max-width: root.max-w;
     vertical-stretch: 0;
     background: root.m.mine ? Theme.ink : Theme.surface;
@@ -189,40 +189,6 @@ component Bubble inherits Rectangle {
         padding-top: 9px;
         padding-bottom: 6px;
         spacing: 3px;
-        if root.m.has-audio: Rectangle {
-            height: 40px;
-            HorizontalLayout {
-                spacing: 10px;
-                Rectangle {
-                    width: 40px;
-                    Rectangle {
-                        x: 3px;
-                        y: 3px;
-                        width: 34px;
-                        height: 34px;
-                        border-radius: 17px;
-                        background: root.m.mine ? Theme.bg : Theme.ink;
-                        Icon {
-                            d: root.m.playing ? "M7 7h10v10H7z" : "M8 5.5l11 6.5-11 6.5z";
-                            c: root.m.mine ? Theme.ink : Theme.bg;
-                            filled: true;
-                            x: 6px;
-                            y: 6px;
-                            width: 22px;
-                            height: 22px;
-                        }
-                        TouchArea { clicked => { root.play(); } }
-                    }
-                }
-                Text {
-                    text: root.m.playing ? "Memutar..." : "Pesan suara";
-                    font-size: 13px;
-                    font-weight: 600;
-                    color: root.m.mine ? Theme.bg : Theme.ink;
-                    vertical-alignment: center;
-                }
-            }
-        }
         Text {
             text: root.m.text;
             wrap: word-wrap;
@@ -242,6 +208,171 @@ component Bubble inherits Rectangle {
             color: root.m.mine ? Theme.bg : Theme.muted;
             opacity: root.m.mine ? 0.55 : 1;
         }
+    }
+}
+
+// Voice note karakter: sama seperti di web (index.html addVN).
+// Gelembung: tombol putar (cincin berdenyut saat main) + waveform yang terisi mengikuti posisi + durasi berjalan.
+// Di bawahnya gelembung subtitle yang membuka pelan, katanya muncul satu-satu, dan meredup waktu berhenti.
+component VoiceNote inherits Rectangle {
+    in property <MsgItem> m;
+    in property <length> max-w;
+    in property <float> progress;
+    in property <string> clock;
+    in property <string> live-sub;
+    callback play();
+    callback wave-tap(float);
+    callback close-sub();
+    property <length> tw: min(root.max-w * 0.8, 250px);
+    property <length> sw: min(root.max-w, max(root.tw + 26px, subm.preferred-width + 26px));
+    property <length> bh: 72px;
+    vertical-stretch: 0;
+    width: root.sw;
+    height: root.bh + (sb.height > 0px ? 4px + sb.height : 0px);
+
+    // ukur lebar alami teks subtitle (tidak terlihat)
+    subm := Text {
+        x: 0px;
+        y: 0px;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+        text: root.m.sub;
+        font-size: 14.5px;
+    }
+
+    // gelembung voice note
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.tw + 26px;
+        height: root.bh;
+        background: Theme.surface;
+        border-top-left-radius: 18px;
+        border-top-right-radius: 18px;
+        border-bottom-left-radius: 5px;
+        border-bottom-right-radius: 18px;
+
+        Rectangle {
+            x: 13px;
+            y: 9px;
+            width: root.tw;
+            height: 40px;
+
+            // cincin berdenyut di belakang tombol (ringp di web), hanya jalan saat diputar
+            if root.m.playing: Rectangle {
+                property <float> t: mod(animation-tick() / 1600ms, 1.0);
+                width: 34px + 20px * self.t;
+                height: self.width;
+                x: 17px - self.width / 2;
+                y: 20px - self.height / 2;
+                border-radius: self.width / 2;
+                background: Theme.ink.with-alpha(0.35 * (1.0 - self.t));
+            }
+            Rectangle {
+                x: 0px;
+                y: 3px;
+                width: 34px;
+                height: 34px;
+                border-radius: 17px;
+                background: Theme.ink;
+                Icon {
+                    d: root.m.playing ? "M7 7h10v10H7z" : "M8 5.5l11 6.5-11 6.5z";
+                    c: Theme.bg;
+                    filled: true;
+                    x: 6px;
+                    y: 6px;
+                    width: 22px;
+                    height: 22px;
+                }
+                TouchArea { clicked => { root.play(); } }
+            }
+            // waveform: batang terisi (warna ink) dari kiri sesuai progres
+            wv := Rectangle {
+                x: 44px;
+                y: 0px;
+                width: root.tw - 82px;
+                height: 40px;
+                for h[i] in root.m.wave: Rectangle {
+                    property <int> n: root.m.wave.length;
+                    x: i * (wv.width - 3px) / max(1, n - 1);
+                    width: 3px;
+                    height: max(5px, 36px * h);
+                    y: (40px - self.height) / 2;
+                    border-radius: 2px;
+                    background: Theme.off;
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width * min(1.0, max(0.0, root.progress * n - i));
+                        height: parent.height;
+                        border-radius: 2px;
+                        background: Theme.ink;
+                    }
+                }
+                TouchArea { clicked => { root.wave-tap(self.mouse-x / self.width); } }
+            }
+            Text {
+                x: root.tw - 28px;
+                y: 0px;
+                width: 28px;
+                height: 40px;
+                text: root.m.playing ? root.clock : root.m.dur-text;
+                font-size: 11px;
+                color: Theme.muted;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            x: 13px;
+            y: 52px;
+            width: parent.width - 26px;
+            height: 14px;
+            text: root.m.time;
+            font-size: 10.5px;
+            horizontal-alignment: right;
+            color: Theme.muted;
+        }
+    }
+
+    // gelembung subtitle (Indonesia + Jepang), membuka pelan
+    sb := Rectangle {
+        x: 0px;
+        y: root.bh + 4px;
+        width: root.sw;
+        height: root.m.sub-open ? subfull.preferred-height + 17px : 0px;
+        clip: true;
+        opacity: root.m.sub-open ? 1.0 : 0.0;
+        background: Theme.surface;
+        border-top-left-radius: 8px;
+        border-top-right-radius: 18px;
+        border-bottom-left-radius: 5px;
+        border-bottom-right-radius: 18px;
+        animate height { duration: 320ms; easing: ease-out; }
+        animate opacity { duration: 220ms; }
+        // teks penuh transparan: menjaga tinggi gelembung tetap saat kata-kata muncul bertahap
+        subfull := Text {
+            x: 13px;
+            y: 8px;
+            width: parent.width - 26px;
+            text: root.m.sub;
+            wrap: word-wrap;
+            font-size: 14.5px;
+            color: transparent;
+        }
+        Text {
+            x: 13px;
+            y: 8px;
+            width: parent.width - 26px;
+            text: root.m.playing ? root.live-sub : root.m.sub;
+            wrap: word-wrap;
+            font-size: 14.5px;
+            color: Theme.ink;
+            opacity: root.m.playing ? 1.0 : 0.62;
+            animate opacity { duration: 250ms; }
+        }
+        TouchArea { clicked => { root.close-sub(); } }
     }
 }
 
@@ -322,9 +453,9 @@ export component MainWindow inherits Window {
         { id: "furina", name: "Furina", preview: "Hmph, tentu saja aku hebat.", time: "09:41", initial: "F", avatar: @image-url("../assets/icon.svg"), has-avatar: false }
     ];
     in property <[MsgItem]> msgs: [
-        { mine: false, text: "Halo! Lagi ngapain?", time: "14:01", sub: "", has-audio: true, playing: false },
-        { mine: true, text: "Lagi ngerjain app Rust nih", time: "14:02", sub: "", has-audio: false, playing: false },
-        { mine: false, text: "Wah keren, ringan banget dong?", time: "14:03", sub: "", has-audio: false, playing: false }
+        { mine: false, text: "Halo! Lagi ngapain?", time: "14:01", sub: "Halo! Lagi ngapain?", has-audio: true, playing: false, wave: [0.3, 0.6, 0.9, 0.5, 0.7, 0.4, 0.8, 0.3, 0.6, 0.5, 0.9, 0.4, 0.7, 0.3, 0.5, 0.8, 0.6, 0.4, 0.7, 0.5], dur-text: "0:05", sub-open: false },
+        { mine: true, text: "Lagi ngerjain app Rust nih", time: "14:02", sub: "", has-audio: false, playing: false, wave: [], dur-text: "", sub-open: false },
+        { mine: false, text: "Wah keren, ringan banget dong?", time: "14:03", sub: "", has-audio: false, playing: false, wave: [], dur-text: "", sub-open: false }
     ];
     in property <string> chat-name: "Reze";
     in property <image> chat-avatar;
@@ -345,6 +476,14 @@ export component MainWindow inherits Window {
     property <[string]> vn-codes: ["id", "jp", "en", "ko", "zh"];
     property <[string]> vn-labels: ["Indonesia", "Jepang", "Inggris", "Korea", "Mandarin"];
     callback play-msg(int);
+    callback wave-tap(int, float);
+    callback close-sub(int);
+    // status voice note yang sedang diputar (di-update ~20x/detik dari Rust, hanya 4 properti ini)
+    in property <int> play-idx: -1;
+    in property <float> play-progress: 0;
+    in property <string> play-clock: "0:00";
+    in property <string> play-sub: "";
+    animate play-progress { duration: 90ms; easing: linear; }
     callback set-vn-on(bool);
     callback set-vn-lang(string);
     callback v-delete(int);
@@ -964,9 +1103,53 @@ export component MainWindow inherits Window {
                 spacing: 8px;
                 for m[i] in root.msgs: HorizontalLayout {
                     alignment: m.mine ? end : start;
-                    Bubble { m: m; max-w: root.width * 0.8; play => { root.play-msg(i); } }
+                    if !m.has-audio: Bubble { m: m; max-w: root.width * 0.8; }
+                    if m.has-audio: VoiceNote {
+                        m: m;
+                        max-w: root.width * 0.8;
+                        progress: root.play-idx == i ? root.play-progress : 0.0;
+                        clock: root.play-clock;
+                        live-sub: root.play-sub;
+                        play => { root.play-msg(i); }
+                        wave-tap(f) => { root.wave-tap(i, f); }
+                        close-sub => { root.close-sub(i); }
+                    }
                 }
-                if root.busy: HorizontalLayout {
+                if root.busy && root.rec: HorizontalLayout {
+                    alignment: start;
+                    // "merekam suara": ikon mic merah + 14 batang equalizer (rec-b / eqb di web)
+                    Rectangle {
+                        background: Theme.surface;
+                        border-radius: 18px;
+                        border-bottom-left-radius: 5px;
+                        width: 134px;
+                        height: 36px;
+                        Icon {
+                            d: "M9 3h6v10a3 3 0 01-6 0zM5 11a7 7 0 0014 0M12 18v3";
+                            c: Theme.rec;
+                            x: 15px;
+                            y: 10px;
+                            width: 16px;
+                            height: 16px;
+                        }
+                        Rectangle {
+                            x: 41px;
+                            y: 8px;
+                            width: 80px;
+                            height: 20px;
+                            for n in 14: Rectangle {
+                                property <float> k: 0.5 - 0.5 * cos(mod((animation-tick() + 3000ms - n * 70ms) / 800ms, 1.0) * 360deg);
+                                x: n * (parent.width / 14);
+                                width: parent.width / 14 - 2px;
+                                height: parent.height * (0.2 + 0.8 * self.k);
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 1px;
+                                background: Theme.muted;
+                            }
+                        }
+                    }
+                }
+                if root.busy && !root.rec: HorizontalLayout {
                     alignment: start;
                     Rectangle {
                         background: Theme.surface;
