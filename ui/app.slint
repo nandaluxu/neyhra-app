@@ -480,7 +480,7 @@ export component MainWindow inherits Window {
     callback close-sub(int);
     // status voice note yang sedang diputar (di-update ~20x/detik dari Rust, hanya 4 properti ini)
     in property <int> play-idx: -1;
-    in property <float> play-progress: 0;
+    in-out property <float> play-progress: 0;
     in property <string> play-clock: "0:00";
     in property <string> play-sub: "";
     animate play-progress { duration: 90ms; easing: linear; }
