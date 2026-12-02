@@ -18,6 +18,10 @@ App Android native. UI digambar Slint (GPU), data lewat HTTP ke server web yang 
   meredup saat berhenti (tap subtitle = tutup), dan indikator "merekam suara" (mic + batang equalizer) saat suara dibuat. Waveform
   dibaca langsung dari frame mp3 (`src/wave.rs`), tanpa library decoder. Nyala/mati lewat ikon speaker di header chat atau Pengaturan; bahasa voice
   (Indonesia/Jepang/Inggris/Korea/Mandarin) juga di Pengaturan. Kode voice bawaan sudah terisi (`DEFAULT_VOICE_CODE` di `src/config.rs`).
+- **Akun web**: setelah masuk, riwayat obrolan dari akun web (cloud, `POST /api/auth/pull`) otomatis digabung ke app tiap app dibuka / login.
+  Tombol manual: Pengaturan > Ambil data akun dari web. Cuma teks (audio voice note web tidak ikut tersimpan di akun). Tidak mengirim balik ke web.
+- **Cache permanen**: daftar karakter + avatar disimpan di disk (`cache/`), jadi langsung tampil saat dibuka walau internet lambat.
+- Tinggi status bar & tombol navigasi Android dibaca dari sistem (`src/insets.rs`), navbar bawah tidak lagi tertutup.
 - Pengaturan: tema (otomatis/terang/gelap), alamat server, keluar
 
 ## Icon

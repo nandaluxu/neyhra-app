@@ -61,18 +61,21 @@ pub struct CharData {
     pub voices: Vec<(String, String)>, // (key, label); kosong = hanya 1 suara
 }
 
-pub fn chars(server: &str, token: &str) -> Result<Vec<CharData>, String> {
+/// Ambil /api/chars mentah (JSON)
+pub fn chars_json(server: &str, token: &str) -> Result<Value, String> {
     let mut rq = agent().get(&format!("{}/api/chars", base(server)));
     if !token.is_empty() {
         rq = rq.set("Authorization", &format!("Bearer {token}"));
     }
-    let j = rq
-        .call()
+    rq.call()
         .map_err(err_of)?
         .into_json::<Value>()
-        .map_err(|_| "Daftar karakter tidak terbaca".to_string())?;
+        .map_err(|_| "Daftar karakter tidak terbaca".to_string())
+}
+
+pub fn parse_chars(j: &Value) -> Vec<CharData> {
     let s = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
-    Ok(j.as_array()
+    j.as_array()
         .map(|a| {
             a.iter()
                 .map(|c| CharData {
@@ -90,7 +93,19 @@ pub fn chars(server: &str, token: &str) -> Result<Vec<CharData>, String> {
                 .filter(|c| !c.id.is_empty())
                 .collect()
         })
-        .unwrap_or_default())
+        .unwrap_or_default()
+}
+
+/// Data akun dari cloud web (POST /api/auth/pull): JSON cadangan {app, chars:[{id, log:[...]}], wipes, ...}.
+/// Ok(None) = akun belum punya data di cloud.
+pub fn pull(server: &str, token: &str) -> Result<Option<Value>, String> {
+    let j = post(server, "/api/auth/pull", token, json!({}))?;
+    match j["data"].as_str() {
+        Some(s) => serde_json::from_str::<Value>(s)
+            .map(Some)
+            .map_err(|_| "Data akun tidak terbaca".to_string()),
+        None => Ok(None),
+    }
 }
 
 pub struct ChatReply {
@@ -132,19 +147,28 @@ pub fn chat(
     })
 }
 
-/// Ambil gambar lalu kecilkan -> (rgba, lebar, tinggi)
-pub fn avatar(server: &str, url: &str) -> Option<(Vec<u8>, u32, u32)> {
-    let full = if url.starts_with("http") {
-        url.to_string()
+/// alamat gambar lengkap (None kalau bukan http / path server)
+pub fn avatar_url(server: &str, url: &str) -> Option<String> {
+    if url.starts_with("http") {
+        Some(url.to_string())
     } else if url.starts_with('/') {
-        format!("{}{}", base(server), url)
+        Some(format!("{}{}", base(server), url))
     } else {
-        return None;
-    };
-    let resp = agent().get(&full).call().ok()?;
+        None
+    }
+}
+
+/// Unduh gambar mentah (untuk disimpan permanen di disk)
+pub fn avatar_download(full: &str) -> Option<Vec<u8>> {
+    let resp = agent().get(full).call().ok()?;
     let mut buf = Vec::new();
     resp.into_reader().take(6_000_000).read_to_end(&mut buf).ok()?;
-    let img = image::load_from_memory(&buf).ok()?.thumbnail(360, 480).to_rgba8();
+    Some(buf)
+}
+
+/// Decode + kecilkan -> (rgba, lebar, tinggi)
+pub fn avatar_decode(buf: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    let img = image::load_from_memory(buf).ok()?.thumbnail(360, 480).to_rgba8();
     let (w, h) = (img.width(), img.height());
     Some((img.into_raw(), w, h))
 }

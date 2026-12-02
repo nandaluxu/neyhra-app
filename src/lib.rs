@@ -3,6 +3,7 @@ slint::include_modules!();
 mod api;
 mod audio;
 mod config;
+mod insets;
 mod store;
 mod wave;
 
@@ -27,6 +28,7 @@ struct App {
     waves: HashMap<String, (f32, Vec<f32>)>, // file mp3 -> (durasi detik, energi 120 nilai) untuk waveform
     open_sub: String,                        // file voice note yang subtitle-nya sedang terbuka
     sub_t0: Option<Instant>,                 // awal kata subtitle muncul bertahap (None = tampil penuh)
+    av_key: HashMap<String, String>,         // id karakter -> alamat avatar yang sudah tampil
 }
 type Shared = Arc<Mutex<App>>;
 
@@ -437,6 +439,107 @@ fn rebuild_msgs(ui: &MainWindow, app: &Shared) {
     scroll_later(ui);
 }
 
+/// avatar: dari cache disk dulu (langsung tampil, tanpa internet); baru diunduh kalau belum ada / alamatnya berubah.
+/// Hasil unduhan disimpan permanen di disk.
+fn load_avatars(w: &Weak<MainWindow>, app: &Shared, server: &str, urls: Vec<(String, String)>) {
+    let queue = Arc::new(Mutex::new(urls));
+    for _ in 0..4 {
+        let (q, w, app, server) = (queue.clone(), w.clone(), app.clone(), server.to_string());
+        std::thread::spawn(move || loop {
+            let next = q.lock().unwrap().pop();
+            let Some((id, url)) = next else { break };
+            let Some(full) = api::avatar_url(&server, &url) else { continue };
+            if app.lock().unwrap().av_key.get(&id) == Some(&full) {
+                continue; // sudah tampil dari pemuatan sebelumnya
+            }
+            let bytes = match store::avatar_cached(&id, &full) {
+                Some(b) => b,
+                None => match api::avatar_download(&full) {
+                    Some(b) => {
+                        store::avatar_save(&id, &full, &b);
+                        b
+                    }
+                    None => continue,
+                },
+            };
+            if let Some((raw, wd, ht)) = api::avatar_decode(&bytes) {
+                let app = app.clone();
+                on_ui(&w, move |u| {
+                    let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&raw, wd, ht);
+                    AV.with(|m| m.borrow_mut().insert(id.clone(), Image::from_rgba8(buf)));
+                    app.lock().unwrap().av_key.insert(id, full);
+                    rebuild_chars(u, &app);
+                    rebuild_recents(u, &app);
+                    rebuild_voice(u, &app);
+                });
+            }
+        });
+    }
+}
+
+/// Gabungkan data akun web ke riwayat chat di app. Pesan yang sudah ada tidak ditimpa; obrolan yang
+/// dihapus di web (`wipes`) ikut terhapus di sini. Mengembalikan jumlah pesan baru.
+fn merge_account(a: &mut App, data: &serde_json::Value) -> usize {
+    if data["app"].as_str() != Some("neyhra-chat") {
+        return 0;
+    }
+    let mut added = 0usize;
+    let Some(chars) = data["chars"].as_array() else { return 0 };
+    for c in chars {
+        let Some(id) = c["id"].as_str() else { continue };
+        let Some(log) = c["log"].as_array() else { continue };
+        let wipe_ms = data["wipes"][id].as_f64().unwrap_or(0.0);
+        let h = a.data.hist.entry(id.to_string()).or_default();
+        let mut changed = false;
+        if wipe_ms > 0.0 {
+            let before = h.len();
+            h.retain(|m| (m.t as f64) * 1000.0 > wipe_ms);
+            changed |= h.len() != before;
+        }
+        let mut seen: std::collections::HashSet<(u64, bool)> = h.iter().map(|m| (m.t, m.r == "user")).collect();
+        let only_greeting = h.len() == 1 && h[0].r == "char" && h[0].a.is_empty();
+        let mut fresh: Vec<store::Msg> = Vec::new();
+        for e in log {
+            let (Some(t_ms), Some(r)) = (e["t"].as_f64(), e["r"].as_str()) else { continue };
+            if t_ms <= wipe_ms {
+                continue;
+            }
+            let x = e["x"].as_str().unwrap_or("").trim();
+            if x.is_empty() {
+                continue;
+            }
+            let mine = r == "me";
+            if !mine && r != "them" && r != "vn" {
+                continue; // "scene" dll. belum didukung di app
+            }
+            let t = (t_ms / 1000.0) as u64;
+            if !seen.insert((t, mine)) {
+                continue;
+            }
+            fresh.push(store::Msg {
+                r: if mine { "user".into() } else { "char".into() },
+                x: x.to_string(),
+                t,
+                jp: if r == "vn" { e["jp"].as_str().unwrap_or("").to_string() } else { String::new() },
+                vn: String::new(),
+                a: String::new(), // audio voice note tidak ikut tersimpan di akun
+            });
+        }
+        if !fresh.is_empty() {
+            if only_greeting {
+                h.clear(); // sapaan otomatis app diganti riwayat asli dari akun
+            }
+            added += fresh.len();
+            h.extend(fresh);
+            changed = true;
+        }
+        if changed {
+            h.sort_by_key(|m| m.t);
+        }
+    }
+    added
+}
+
 fn load_chars(w: &Weak<MainWindow>, app: &Shared) {
     let (server, token) = {
         let a = app.lock().unwrap();
@@ -445,8 +548,13 @@ fn load_chars(w: &Weak<MainWindow>, app: &Shared) {
     on_ui(w, |u| u.set_loading(true));
     let (w, app) = (w.clone(), app.clone());
     std::thread::spawn(move || {
-        match api::chars(&server, &token) {
-            Ok(list) => {
+        // 1) daftar karakter + avatar dari disk: langsung tampil tanpa nunggu internet
+        if app.lock().unwrap().chars.is_empty() {
+            if let Some(list) = store::chars_cache()
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                .map(|j| api::parse_chars(&j))
+                .filter(|l| !l.is_empty())
+            {
                 let urls: Vec<(String, String)> = list.iter().map(|c| (c.id.clone(), c.avatar.clone())).collect();
                 app.lock().unwrap().chars = list;
                 let a2 = app.clone();
@@ -456,34 +564,87 @@ fn load_chars(w: &Weak<MainWindow>, app: &Shared) {
                     rebuild_recents(u, &a2);
                     rebuild_voice(u, &a2);
                 });
-                // avatar diunduh 4 thread paralel
-                let queue = Arc::new(Mutex::new(urls));
-                for _ in 0..4 {
-                    let (q, w, app, server) = (queue.clone(), w.clone(), app.clone(), server.clone());
-                    std::thread::spawn(move || loop {
-                        let next = q.lock().unwrap().pop();
-                        let Some((id, url)) = next else { break };
-                        if url.is_empty() {
-                            continue;
-                        }
-                        if let Some((raw, wd, ht)) = api::avatar(&server, &url) {
-                            let app = app.clone();
-                            on_ui(&w, move |u| {
-                                let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&raw, wd, ht);
-                                AV.with(|m| m.borrow_mut().insert(id, Image::from_rgba8(buf)));
-                                rebuild_chars(u, &app);
-                                rebuild_recents(u, &app);
-                                rebuild_voice(u, &app);
-                            });
-                        }
-                    });
-                }
+                load_avatars(&w, &app, &server, urls);
             }
-            Err(e) => {
+        }
+        // 2) segarkan dari server
+        match api::chars_json(&server, &token) {
+            Ok(j) => {
+                let list = api::parse_chars(&j);
+                if !list.is_empty() {
+                    store::chars_cache_save(&j.to_string());
+                }
+                let urls: Vec<(String, String)> = list.iter().map(|c| (c.id.clone(), c.avatar.clone())).collect();
+                app.lock().unwrap().chars = list;
+                let a2 = app.clone();
                 on_ui(&w, move |u| {
                     u.set_loading(false);
-                    toast(u, &e);
+                    rebuild_chars(u, &a2);
+                    rebuild_recents(u, &a2);
+                    rebuild_voice(u, &a2);
                 });
+                load_avatars(&w, &app, &server, urls);
+            }
+            Err(e) => {
+                let has = !app.lock().unwrap().chars.is_empty();
+                on_ui(&w, move |u| {
+                    u.set_loading(false);
+                    if !has {
+                        toast(u, &e);
+                    }
+                });
+            }
+        }
+        // 3) data akun web (riwayat obrolan) ikut diambil
+        if !token.is_empty() {
+            sync_account(&w, &app, false);
+        }
+    });
+}
+
+/// Ambil riwayat obrolan dari akun web lalu gabungkan. Dipanggil dari thread latar.
+/// manual = true -> tampilkan hasilnya (toast), termasuk kalau gagal.
+fn sync_account(w: &Weak<MainWindow>, app: &Shared, manual: bool) {
+    let (server, token) = {
+        let a = app.lock().unwrap();
+        (a.data.server.clone(), a.data.token.clone())
+    };
+    if token.is_empty() {
+        if manual {
+            on_ui(w, |u| toast(u, "Masuk dulu untuk ambil data akun"));
+        }
+        return;
+    }
+    let res = api::pull(&server, &token);
+    let app = app.clone();
+    on_ui(w, move |u| match res {
+        Ok(Some(data)) => {
+            let n = {
+                let mut a = app.lock().unwrap();
+                let n = merge_account(&mut a, &data);
+                if n > 0 {
+                    store::save(&a.data);
+                }
+                n
+            };
+            if n > 0 {
+                rebuild_recents(u, &app);
+                if u.get_screen() == "chat" {
+                    rebuild_msgs(u, &app);
+                }
+            }
+            if manual {
+                toast(u, &if n > 0 { format!("{n} pesan dari akun diambil") } else { "Sudah yang terbaru".to_string() });
+            }
+        }
+        Ok(None) => {
+            if manual {
+                toast(u, "Akun ini belum punya data di web");
+            }
+        }
+        Err(e) => {
+            if manual {
+                toast(u, &e);
             }
         }
     });
@@ -503,6 +664,7 @@ pub fn run() {
         waves: HashMap::new(),
         open_sub: String::new(),
         sub_t0: None,
+        av_key: HashMap::new(),
     }));
     {
         // lanjutkan penomoran id dari hasil yang sudah tersimpan (mp3 disimpan permanen di folder voice)
@@ -524,8 +686,9 @@ pub fn run() {
 
     #[cfg(target_os = "android")]
     {
+        // nilai awal sebelum ukuran asli terbaca
         ui.set_safe_top(30.0);
-        ui.set_safe_bottom(18.0);
+        ui.set_safe_bottom(24.0);
     }
 
     {
@@ -789,6 +952,14 @@ pub fn run() {
             } else {
                 toggle_file(&ui, &app, &file);
             }
+        });
+    }
+    // Pengaturan > Ambil data akun
+    {
+        let (w, app) = (ui.as_weak(), app.clone());
+        ui.on_sync_account(move || {
+            let (w, app) = (w.clone(), app.clone());
+            std::thread::spawn(move || sync_account(&w, &app, true));
         });
     }
     // tap subtitle: tutup manual
@@ -1091,7 +1262,22 @@ pub fn run() {
         });
     }
 
+    // tinggi status bar & tombol navigasi Android dibaca dari sistem (bukan angka tetap), diperbarui berkala
+    let inset_timer = slint::Timer::default();
+    #[cfg(target_os = "android")]
+    {
+        let w = ui.as_weak();
+        inset_timer.start(slint::TimerMode::Repeated, Duration::from_millis(700), move || {
+            if let (Some(u), Some((top, bottom))) = (w.upgrade(), insets::px()) {
+                let sf = u.window().scale_factor().max(0.5);
+                u.set_safe_top(top as f32 / sf);
+                u.set_safe_bottom(bottom as f32 / sf);
+            }
+        });
+    }
+
     ui.run().unwrap();
+    drop(inset_timer);
     drop(play_timer);
 }
 
@@ -1102,6 +1288,7 @@ fn android_main(app: slint::android::AndroidApp) {
         store::set_dir(p);
     }
     audio::set_vm(app.vm_as_ptr() as usize);
+    insets::init(app.vm_as_ptr() as usize, app.activity_as_ptr() as usize);
     slint::android::init(app).unwrap();
     run();
 }

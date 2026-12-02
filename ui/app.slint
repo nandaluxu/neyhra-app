@@ -478,6 +478,7 @@ export component MainWindow inherits Window {
     callback play-msg(int);
     callback wave-tap(int, float);
     callback close-sub(int);
+    callback sync-account();
     // status voice note yang sedang diputar (di-update ~20x/detik dari Rust, hanya 4 properti ini)
     in property <int> play-idx: -1;
     in-out property <float> play-progress: 0;
@@ -1000,6 +1001,7 @@ export component MainWindow inherits Window {
                     }
                 }
             }
+            if !root.guest: Btn { label: "Ambil data akun dari web"; solid: false; tapped => { root.sync-account(); } }
             Btn { label: root.guest ? "Masuk / Daftar" : "Keluar"; solid: false; tapped => { root.logout(); } }
             Rectangle { height: 8px; }
             Text { text: "Tema"; font-size: 13px; font-weight: 600; color: Theme.muted; }

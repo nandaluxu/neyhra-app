@@ -27,6 +27,44 @@ pub fn voice_dir() -> PathBuf {
     d
 }
 
+fn safe_name(id: &str) -> String {
+    id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+}
+
+/// Folder cache permanen (tidak pernah dikosongkan): avatar karakter + daftar karakter terakhir.
+fn cache_dir() -> PathBuf {
+    let d = base_dir().join("cache");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+/// Avatar yang tersimpan di disk. `key` = alamat gambar lengkap; kalau alamatnya berubah, cache dianggap basi.
+pub fn avatar_cached(id: &str, key: &str) -> Option<Vec<u8>> {
+    let n = safe_name(id);
+    let k = std::fs::read_to_string(cache_dir().join(format!("av_{n}.key"))).ok()?;
+    if k != key {
+        return None;
+    }
+    std::fs::read(cache_dir().join(format!("av_{n}.img"))).ok().filter(|b| !b.is_empty())
+}
+
+pub fn avatar_save(id: &str, key: &str, bytes: &[u8]) {
+    let n = safe_name(id);
+    // gambar dulu, kunci terakhir: kalau proses terputus di tengah, cache dianggap tidak ada
+    if std::fs::write(cache_dir().join(format!("av_{n}.img")), bytes).is_ok() {
+        let _ = std::fs::write(cache_dir().join(format!("av_{n}.key")), key);
+    }
+}
+
+/// Balasan mentah /api/chars terakhir, supaya daftar karakter langsung tampil saat app dibuka.
+pub fn chars_cache() -> Option<String> {
+    std::fs::read_to_string(cache_dir().join("chars.json")).ok().filter(|s| !s.is_empty())
+}
+
+pub fn chars_cache_save(raw: &str) {
+    let _ = std::fs::write(cache_dir().join("chars.json"), raw);
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Msg {
